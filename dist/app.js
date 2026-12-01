@@ -30,6 +30,9 @@ const admin_pooja_routes_1 = require("./modules/poojas/admin-pooja.routes");
 const admin_pooja_booking_routes_1 = require("./modules/poojas/admin-pooja-booking.routes");
 const review_routes_1 = require("./modules/reviews/review.routes");
 const wallet_routes_1 = require("./modules/wallet/wallet.routes");
+const payment_routes_1 = require("./modules/payments/payment.routes");
+const billing_routes_1 = require("./modules/billing/billing.routes");
+const admin_wallet_routes_1 = require("./modules/admin-wallet/admin-wallet.routes");
 const chat_routes_1 = require("./modules/chat/chat.routes");
 const astrologer_chat_routes_1 = require("./modules/chat/astrologer-chat.routes");
 // Ensure BigInt values serialize cleanly to JSON
@@ -123,6 +126,9 @@ function createApp() {
     app.use('/api/v1/admin/pooja-bookings', admin_pooja_booking_routes_1.adminPoojaBookingRoutes);
     app.use('/api/v1', review_routes_1.reviewRoutes);
     app.use('/api/v1/wallet', wallet_routes_1.walletRoutes);
+    app.use('/api/v1/payments', payment_routes_1.paymentRoutes);
+    app.use('/api/v1/consultations', billing_routes_1.consultationBillingRoutes);
+    app.use('/api/v1/admin', admin_wallet_routes_1.adminWalletRoutes);
     app.use('/api/v1/chat', chat_routes_1.chatRoutes);
     app.use('/api/v1/astrologer/chat', astrologer_chat_routes_1.astrologerChatRoutes);
     // Catch-all 404 handler

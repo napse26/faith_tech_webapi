@@ -291,6 +291,7 @@ model astrologers {
   astrologer_gallery                   astrologer_gallery[]
   user_consultation_sessions_detail    user_consultation_sessions_detail[]
   chat_sessions                        chat_sessions[]
+  consultation_billing_sessions        consultation_billing_sessions[]
 
   @@index([onboarding_status], map: "idx_astrologers_onboarding_status")
   @@index([is_online, is_verified, onboarding_status], map: "idx_astrologers_online_verified")
@@ -1081,29 +1082,55 @@ model users {
   chat_sessions_customer                               chat_sessions[]                     @relation("chat_sessions_customer")
   chat_messages                                        chat_messages[]
   chat_attachments                                     chat_attachments[]
+  wallet_adjustments                                   wallet_adjustments[]
+  wallet_refund_requests                               wallet_refund_requests[]
+  payment_orders                                       payment_orders[]
+  consultation_billing_sessions                        consultation_billing_sessions[]
 }
 
 model wallet_transactions {
-  wallet_transaction_id      BigInt                       @id @default(autoincrement())
-  wallet_id                  BigInt
-  transaction_type           String                       @db.VarChar(20)
-  amount                     Decimal                      @db.Decimal(18, 2)
-  reference_no               String?                      @db.VarChar(100)
-  remarks                    String?                      @db.VarChar(500)
-  created_on                 DateTime?                    @default(now()) @db.Timestamptz(6)
-  wallets                    wallets                      @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
-  wallet_idempotency_records wallet_idempotency_records[]
-  chat_billing_entries       chat_billing_entries[]
+  wallet_transaction_id            BigInt                           @id @default(autoincrement())
+  wallet_id                        BigInt
+  transaction_type                 String                           @db.VarChar(30)
+  amount                           Decimal                          @db.Decimal(18, 2)
+  reference_no                     String?                          @db.VarChar(100)
+  remarks                          String?                          @db.VarChar(500)
+  status                           String?                          @default("SUCCESS") @db.VarChar(20)
+  currency                         String?                          @default("INR") @db.VarChar(3)
+  reference_type                   String?                          @default("PAYMENT") @db.VarChar(50)
+  reference_id                     String?                          @db.VarChar(100)
+  idempotency_key                  String?                          @db.VarChar(150)
+  balance_before                   Decimal?                         @db.Decimal(18, 2)
+  balance_after                    Decimal?                         @db.Decimal(18, 2)
+  created_on                       DateTime?                        @default(now()) @db.Timestamptz(6)
+  wallets                          wallets                          @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_idempotency_records       wallet_idempotency_records[]
+  chat_billing_entries             chat_billing_entries[]
+  wallet_ledger_entries            wallet_ledger_entries[]
+  wallet_transaction_allocations   wallet_transaction_allocations[]
+  wallet_refund_requests           wallet_refund_requests[]
+  consultation_billing_entries     consultation_billing_entries[]
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model wallets {
-  wallet_id           BigInt                @id @default(autoincrement())
-  user_id             BigInt                @unique
-  balance             Decimal?              @default(0) @db.Decimal(18, 2)
-  created_on          DateTime?             @default(now()) @db.Timestamptz(6)
-  wallet_transactions wallet_transactions[]
-  users               users                 @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_id              BigInt                   @id @default(autoincrement())
+  user_id                BigInt                   @unique
+  balance                Decimal?                 @default(0) @db.Decimal(18, 2)
+  currency               String?                  @default("INR") @db.VarChar(3)
+  held_balance           Decimal?                 @default(0) @db.Decimal(18, 2)
+  status                 String?                  @default("ACTIVE") @db.VarChar(20)
+  created_on             DateTime?                @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime?                @default(now()) @db.Timestamptz(6)
+  wallet_transactions    wallet_transactions[]
+  users                  users                    @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_accounts        wallet_accounts[]
+  wallet_ledger_entries  wallet_ledger_entries[]
+  wallet_holds           wallet_holds[]
+  wallet_credit_lots     wallet_credit_lots[]
+  wallet_adjustments     wallet_adjustments[]
+  wallet_refund_requests wallet_refund_requests[]
+  payment_orders         payment_orders[]
 }
 
 model wallet_idempotency_records {
@@ -1233,4 +1260,211 @@ model chat_outbox_events {
   next_attempt_at DateTime? @default(now()) @db.Timestamptz(6)
   created_at      DateTime? @default(now()) @db.Timestamptz(6)
   published_at    DateTime? @db.Timestamptz(6)
+}
+
+model wallet_accounts {
+  account_id   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id    BigInt
+  account_type String   @db.VarChar(20)
+  balance      Decimal  @default(0) @db.Decimal(18, 2)
+  currency     String   @default("INR") @db.VarChar(3)
+  status       String   @default("ACTIVE") @db.VarChar(20)
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime @default(now()) @db.Timestamptz(6)
+  wallets      wallets  @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([wallet_id, account_type], map: "uq_wallet_account_type")
+}
+
+model wallet_ledger_entries {
+  ledger_entry_id       String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id             BigInt
+  wallet_transaction_id BigInt?
+  journal_id            String               @db.VarChar(100)
+  account_code          String               @db.VarChar(50)
+  entry_type            String               @db.VarChar(10)
+  amount                Decimal              @db.Decimal(18, 2)
+  currency              String               @default("INR") @db.VarChar(3)
+  narration             String?              @db.VarChar(255)
+  created_at            DateTime             @default(now()) @db.Timestamptz(6)
+  wallets               wallets              @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_transactions   wallet_transactions? @relation(fields: [wallet_transaction_id], references: [wallet_transaction_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([journal_id], map: "idx_wallet_ledger_journal")
+  @@index([wallet_id], map: "idx_wallet_ledger_wallet")
+}
+
+model wallet_holds {
+  hold_id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id       BigInt
+  hold_reference  String    @unique @db.VarChar(100)
+  consultation_id String?   @db.VarChar(100)
+  amount          Decimal   @db.Decimal(18, 2)
+  captured_amount Decimal   @default(0) @db.Decimal(18, 2)
+  released_amount Decimal   @default(0) @db.Decimal(18, 2)
+  status          String    @default("HELD") @db.VarChar(20)
+  reason          String?   @db.VarChar(255)
+  expires_at      DateTime? @db.Timestamptz(6)
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @db.Timestamptz(6)
+  wallets         wallets   @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([wallet_id], map: "idx_wallet_holds_wallet")
+  @@index([status], map: "idx_wallet_holds_status")
+}
+
+model wallet_credit_lots {
+  lot_id                         String                           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id                      BigInt
+  account_type                   String                           @db.VarChar(20)
+  lot_reference                  String                           @db.VarChar(100)
+  initial_amount                 Decimal                          @db.Decimal(18, 2)
+  remaining_amount               Decimal                          @db.Decimal(18, 2)
+  campaign_id                    String?                          @db.VarChar(100)
+  expires_at                     DateTime?                        @db.Timestamptz(6)
+  status                         String                           @default("ACTIVE") @db.VarChar(20)
+  created_at                     DateTime                         @default(now()) @db.Timestamptz(6)
+  wallets                        wallets                          @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_transaction_allocations wallet_transaction_allocations[]
+
+  @@index([wallet_id], map: "idx_wallet_credit_lots_wallet")
+}
+
+model wallet_transaction_allocations {
+  allocation_id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_transaction_id BigInt
+  credit_lot_id         String?             @db.Uuid
+  account_type          String              @db.VarChar(20)
+  amount                Decimal             @db.Decimal(18, 2)
+  created_at            DateTime            @default(now()) @db.Timestamptz(6)
+  wallet_transactions   wallet_transactions @relation(fields: [wallet_transaction_id], references: [wallet_transaction_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_credit_lots    wallet_credit_lots? @relation(fields: [credit_lot_id], references: [lot_id], onDelete: SetNull, onUpdate: NoAction)
+}
+
+model wallet_adjustments {
+  adjustment_id   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id       BigInt
+  admin_user_id   BigInt
+  amount          Decimal  @db.Decimal(18, 2)
+  account_type    String   @default("REAL") @db.VarChar(20)
+  adjustment_type String   @db.VarChar(20)
+  reason          String   @db.VarChar(255)
+  reference_no    String?  @db.VarChar(100)
+  approved_by     BigInt?
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  wallets         wallets  @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  admin_user      users    @relation(fields: [admin_user_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+model wallet_refund_requests {
+  refund_request_id   String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  wallet_id           BigInt
+  user_id             BigInt
+  transaction_id      BigInt?
+  amount              Decimal              @db.Decimal(18, 2)
+  reason              String               @db.VarChar(255)
+  status              String               @default("REQUESTED") @db.VarChar(30)
+  admin_remarks       String?              @db.VarChar(255)
+  approved_by         BigInt?
+  created_at          DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime             @default(now()) @db.Timestamptz(6)
+  wallets             wallets              @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  users               users                @relation(fields: [user_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+  wallet_transactions wallet_transactions? @relation(fields: [transaction_id], references: [wallet_transaction_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([status], map: "idx_wallet_refund_status")
+}
+
+model wallet_recharge_plans {
+  plan_id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name            String           @db.VarChar(100)
+  recharge_amount Decimal          @db.Decimal(18, 2)
+  bonus_amount    Decimal          @default(0) @db.Decimal(18, 2)
+  bonus_type      String           @default("PROMOTIONAL") @db.VarChar(20)
+  talktime_value  Decimal          @db.Decimal(18, 2)
+  is_popular      Boolean?         @default(false)
+  is_active       Boolean?         @default(true)
+  sort_order      Int?             @default(0)
+  created_at      DateTime?        @default(now()) @db.Timestamptz(6)
+  payment_orders  payment_orders[]
+}
+
+model wallet_limits {
+  limit_id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  min_recharge_amount Decimal?  @default(10) @db.Decimal(18, 2)
+  max_recharge_amount Decimal?  @default(100000) @db.Decimal(18, 2)
+  max_wallet_balance  Decimal?  @default(200000) @db.Decimal(18, 2)
+  daily_debit_limit   Decimal?  @default(50000) @db.Decimal(18, 2)
+  consumption_priority Json?    @default("[\"PROMOTIONAL\", \"REFUND\", \"REAL\"]")
+  created_at          DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime? @default(now()) @db.Timestamptz(6)
+}
+
+model payment_orders {
+  order_id              String                 @id @db.VarChar(100)
+  user_id               BigInt
+  wallet_id             BigInt
+  plan_id               String?                @db.Uuid
+  amount                Decimal                @db.Decimal(18, 2)
+  currency              String?                @default("INR") @db.VarChar(3)
+  bonus_amount          Decimal?               @default(0) @db.Decimal(18, 2)
+  payment_gateway       String?                @default("RAZORPAY") @db.VarChar(30)
+  gateway_order_id      String?                @db.VarChar(100)
+  status                String?                @default("CREATED") @db.VarChar(30)
+  notes                 Json?
+  created_at            DateTime?              @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime?              @default(now()) @db.Timestamptz(6)
+  users                 users                  @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  wallets               wallets                @relation(fields: [wallet_id], references: [wallet_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_recharge_plans wallet_recharge_plans? @relation(fields: [plan_id], references: [plan_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([user_id], map: "idx_payment_orders_user")
+}
+
+model payment_webhook_events {
+  webhook_id String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider   String    @db.VarChar(30)
+  event_id   String    @unique @db.VarChar(100)
+  event_type String    @db.VarChar(100)
+  payload    Json
+  status     String?   @default("PROCESSED") @db.VarChar(20)
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+}
+
+model consultation_billing_sessions {
+  session_id                   String                         @id @db.VarChar(100)
+  consultation_type            String?                        @default("CHAT") @db.VarChar(20)
+  customer_user_id             BigInt
+  astrologer_id                BigInt
+  rate_per_minute              Decimal                        @db.Decimal(10, 2)
+  hold_reference               String?                        @db.VarChar(100)
+  status                       String?                        @default("ACTIVE") @db.VarChar(30)
+  billing_started_at           DateTime?                      @db.Timestamptz(6)
+  billing_paused_at            DateTime?                      @db.Timestamptz(6)
+  total_paused_seconds         Int?                           @default(0)
+  ended_at                     DateTime?                      @db.Timestamptz(6)
+  billable_seconds             Int?                           @default(0)
+  billable_minutes             Int?                           @default(0)
+  total_charge                 Decimal?                       @default(0) @db.Decimal(18, 2)
+  astrologer_earning           Decimal?                       @default(0) @db.Decimal(18, 2)
+  platform_commission          Decimal?                       @default(0) @db.Decimal(18, 2)
+  created_at                   DateTime?                      @default(now()) @db.Timestamptz(6)
+  updated_at                   DateTime?                      @default(now()) @db.Timestamptz(6)
+  customer                     users                          @relation(fields: [customer_user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  astrologers                  astrologers                    @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+  consultation_billing_entries consultation_billing_entries[]
+}
+
+model consultation_billing_entries {
+  entry_id                      String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  session_id                    String                        @db.VarChar(100)
+  interval_index                Int
+  interval_start_seconds        Int
+  interval_end_seconds          Int
+  amount                        Decimal                       @db.Decimal(18, 2)
+  wallet_transaction_id         BigInt?
+  status                        String?                       @default("CHARGED") @db.VarChar(20)
+  billed_at                     DateTime?                     @default(now()) @db.Timestamptz(6)
+  consultation_billing_sessions consultation_billing_sessions @relation(fields: [session_id], references: [session_id], onDelete: Cascade, onUpdate: NoAction)
+  wallet_transactions           wallet_transactions?          @relation(fields: [wallet_transaction_id], references: [wallet_transaction_id], onDelete: SetNull, onUpdate: NoAction)
 }

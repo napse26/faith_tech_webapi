@@ -1,0 +1,171 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.paymentController = exports.PaymentController = void 0;
+const wallet_service_1 = require("../wallet/wallet.service");
+const database_1 = require("../../config/database");
+const api_response_1 = require("../../common/types/api-response");
+const app_error_1 = require("../../common/errors/app-error");
+const logger_1 = require("../../common/utils/logger");
+class PaymentController {
+    /**
+     * POST /api/v1/payments/orders: Create payment order
+     */
+    async createOrder(req, res, next) {
+        try {
+            const result = await wallet_service_1.walletService.createTopupOrder(req.user.userId, req.body);
+            res.status(201).json((0, api_response_1.createSuccessResponse)(result, 'Payment order created successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    /**
+     * GET /api/v1/payments/orders/:id: Get payment order
+     */
+    async getOrder(req, res, next) {
+        try {
+            const orderId = req.params.id;
+            const order = await database_1.prisma.payment_orders.findUnique({
+                where: { order_id: orderId }
+            });
+            if (!order) {
+                throw new app_error_1.NotFoundError('Payment order not found', 'ORDER_NOT_FOUND');
+            }
+            res.status(200).json((0, api_response_1.createSuccessResponse)({
+                order_id: order.order_id,
+                user_id: Number(order.user_id),
+                amount: Number(order.amount),
+                currency: order.currency,
+                bonus_amount: Number(order.bonus_amount),
+                payment_gateway: order.payment_gateway,
+                gateway_order_id: order.gateway_order_id,
+                status: order.status,
+                created_at: order.created_at,
+                updated_at: order.updated_at
+            }, 'Payment order retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    /**
+     * POST /api/v1/payments/verify: Verify payment result
+     */
+    async verifyPayment(req, res, next) {
+        try {
+            const result = await wallet_service_1.walletService.verifyTopupPayment(req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Payment verified and credited to wallet', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    /**
+     * GET /api/v1/payments/transactions/:id: Payment transaction details
+     */
+    async getPaymentTransaction(req, res, next) {
+        try {
+            const id = BigInt(req.params.id);
+            const txn = await database_1.prisma.payment_transactions.findUnique({
+                where: { payment_transaction_id: id }
+            });
+            if (txn) {
+                res.status(200).json((0, api_response_1.createSuccessResponse)({
+                    payment_transaction_id: Number(txn.payment_transaction_id),
+                    transaction_id: Number(txn.payment_transaction_id),
+                    user_id: Number(txn.user_id),
+                    gateway_order_id: txn.gateway_order_id,
+                    gateway_payment_id: txn.gateway_payment_id,
+                    amount: Number(txn.amount),
+                    payment_status: txn.payment_status,
+                    status: txn.payment_status,
+                    payment_method: txn.payment_method,
+                    created_at: txn.created_on
+                }, 'Payment transaction details retrieved', req.traceId));
+                return;
+            }
+            // Fallback: check wallet_transactions
+            const walletTxn = await database_1.prisma.wallet_transactions.findUnique({
+                where: { wallet_transaction_id: id },
+                include: { wallets: true }
+            });
+            if (walletTxn) {
+                res.status(200).json((0, api_response_1.createSuccessResponse)({
+                    payment_transaction_id: Number(walletTxn.wallet_transaction_id),
+                    transaction_id: Number(walletTxn.wallet_transaction_id),
+                    user_id: Number(walletTxn.wallets?.user_id ?? 0),
+                    gateway_order_id: walletTxn.reference_id,
+                    gateway_payment_id: walletTxn.reference_no,
+                    amount: Number(walletTxn.amount),
+                    payment_status: walletTxn.status || 'SUCCESS',
+                    status: walletTxn.status || 'SUCCESS',
+                    payment_method: 'ONLINE',
+                    created_at: walletTxn.created_on
+                }, 'Payment transaction details retrieved', req.traceId));
+                return;
+            }
+            throw new app_error_1.NotFoundError('Payment transaction not found', 'PAYMENT_TXN_NOT_FOUND');
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    /**
+     * POST /api/v1/payments/webhooks/:provider: Webhook handler
+     */
+    async handleWebhook(req, res, next) {
+        try {
+            const provider = req.params.provider;
+            const eventId = req.headers['x-razorpay-event-id'] ||
+                req.body?.event_id ||
+                `wh_${provider}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const eventType = req.body?.event || 'payment.captured';
+            logger_1.logger.info({ provider, eventId, eventType }, 'Incoming payment gateway webhook');
+            // Check webhook idempotency
+            const existing = await database_1.prisma.payment_webhook_events.findUnique({
+                where: { event_id: String(eventId) }
+            });
+            if (existing) {
+                res.status(200).json((0, api_response_1.createSuccessResponse)({ received: true, status: 'ALREADY_PROCESSED' }, 'Webhook already processed', req.traceId));
+                return;
+            }
+            // Record webhook event
+            await database_1.prisma.payment_webhook_events.create({
+                data: {
+                    provider,
+                    event_id: String(eventId),
+                    event_type: String(eventType),
+                    payload: req.body || {},
+                    status: 'PROCESSED'
+                }
+            });
+            // Extract payment details if capture event
+            const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;
+            const orderId = payloadData?.order_id || payloadData?.notes?.orderId || req.body?.order_id;
+            const paymentId = payloadData?.id || payloadData?.payment_id || req.body?.payment_id;
+            const amountPaise = payloadData?.amount || 0;
+            const amountRupees = amountPaise > 0 ? amountPaise / 100 : Number(req.body?.amount || 0);
+            if (orderId && paymentId && amountRupees > 0) {
+                const order = await database_1.prisma.payment_orders.findUnique({
+                    where: { order_id: orderId }
+                });
+                if (order && order.status !== 'SUCCESS') {
+                    await wallet_service_1.walletService.verifyTopupPayment(order.user_id, {
+                        orderId,
+                        paymentId,
+                        amount: amountRupees,
+                        idempotencyKey: `wh:${eventId}`
+                    });
+                }
+            }
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ received: true, status: 'PROCESSED' }, 'Webhook processed successfully', req.traceId));
+        }
+        catch (error) {
+            logger_1.logger.error({ error }, 'Webhook processing failed');
+            // Always acknowledge webhook with 200 or pass error
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ received: true, status: 'ACKNOWLEDGED' }, 'Webhook acknowledged', req.traceId));
+        }
+    }
+}
+exports.PaymentController = PaymentController;
+exports.paymentController = new PaymentController();

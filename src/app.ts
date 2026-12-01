@@ -24,6 +24,9 @@ import { adminPoojaRoutes } from './modules/poojas/admin-pooja.routes';
 import { adminPoojaBookingRoutes } from './modules/poojas/admin-pooja-booking.routes';
 import { reviewRoutes } from './modules/reviews/review.routes';
 import { walletRoutes } from './modules/wallet/wallet.routes';
+import { paymentRoutes } from './modules/payments/payment.routes';
+import { consultationBillingRoutes } from './modules/billing/billing.routes';
+import { adminWalletRoutes } from './modules/admin-wallet/admin-wallet.routes';
 import { chatRoutes } from './modules/chat/chat.routes';
 import { astrologerChatRoutes } from './modules/chat/astrologer-chat.routes';
 
@@ -155,6 +158,9 @@ export function createApp(): Express {
   app.use('/api/v1/admin/pooja-bookings', adminPoojaBookingRoutes);
   app.use('/api/v1', reviewRoutes);
   app.use('/api/v1/wallet', walletRoutes);
+  app.use('/api/v1/payments', paymentRoutes);
+  app.use('/api/v1/consultations', consultationBillingRoutes);
+  app.use('/api/v1/admin', adminWalletRoutes);
   app.use('/api/v1/chat', chatRoutes);
   app.use('/api/v1/astrologer/chat', astrologerChatRoutes);
 

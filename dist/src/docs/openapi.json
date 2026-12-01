@@ -8536,10 +8536,10 @@
     "/api/v1/wallet": {
       "get": {
         "tags": [
-          "Wallet & Payments"
+          "Wallet (Customer)"
         ],
-        "summary": "Get customer wallet balance and overview",
-        "description": "Returns the authoritative wallet balance and active mirror state for the authenticated customer.",
+        "summary": "Get complete wallet overview",
+        "description": "Returns total balance, available balance, held balance, status, and sub-account breakdown (Real, Promotional, Refund).",
         "security": [
           {
             "BearerAuth": []
@@ -8547,53 +8547,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Wallet balance retrieved successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "message": {
-                      "type": "string",
-                      "example": "Wallet balance retrieved successfully"
-                    },
-                    "data": {
-                      "type": "object",
-                      "properties": {
-                        "wallet_id": {
-                          "type": "number",
-                          "example": 1
-                        },
-                        "user_id": {
-                          "type": "number",
-                          "example": 101
-                        },
-                        "balance": {
-                          "type": "number",
-                          "example": 250
-                        },
-                        "currency": {
-                          "type": "string",
-                          "example": "INR"
-                        },
-                        "status": {
-                          "type": "string",
-                          "example": "ACTIVE"
-                        },
-                        "user_mirror_balance": {
-                          "type": "number",
-                          "example": 250
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            "description": "Wallet overview retrieved successfully"
           }
         }
       }
@@ -8601,9 +8555,9 @@
     "/api/v1/wallet/balance": {
       "get": {
         "tags": [
-          "Wallet & Payments"
+          "Wallet (Customer)"
         ],
-        "summary": "Get customer wallet balance (alias)",
+        "summary": "Get available and held wallet balance",
         "security": [
           {
             "BearerAuth": []
@@ -8619,10 +8573,9 @@
     "/api/v1/wallet/transactions": {
       "get": {
         "tags": [
-          "Wallet & Payments"
+          "Wallet (Customer)"
         ],
-        "summary": "Get wallet transaction ledger history",
-        "description": "Returns paginated ledger transactions for the authenticated user, optionally filtered by transaction type.",
+        "summary": "Get transaction history with filters",
         "security": [
           {
             "BearerAuth": []
@@ -8649,13 +8602,30 @@
             "name": "type",
             "in": "query",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startDate",
+            "in": "query",
+            "schema": {
               "type": "string",
-              "enum": [
-                "CREDIT",
-                "DEBIT",
-                "CHAT_DEBIT",
-                "REFUND"
-              ]
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "endDate",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         ],
@@ -9411,6 +9381,1169 @@
           }
         }
       }
+    },
+    "/api/v1/wallet/accounts": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get sub-account breakdown (Real, Promotional, Refund)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account-wise balances retrieved successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/transactions/{id}": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get single transaction details with allocations and ledger entries",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Transaction details retrieved successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/statement": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Download / view wallet statement summary",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "startDate",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "endDate",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "pdf"
+              ],
+              "default": "json"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Wallet statement retrieved successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/holds": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get reserved balance and active holds",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Holds list retrieved"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Reserve funds for consultation or service",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount"
+                ],
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 100
+                  },
+                  "consultationId": {
+                    "type": "string",
+                    "example": "CONS_101"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "example": "Pre-authorization for 5-minute consultation"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Funds reserved successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/holds/{ref}/capture": {
+      "post": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Capture hold and debit actual charge",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "actualAmount"
+                ],
+                "properties": {
+                  "actualAmount": {
+                    "type": "number",
+                    "example": 60
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hold captured successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/holds/{ref}/release": {
+      "post": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Release unused hold back to available balance",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hold released successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/limits": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get wallet limits and consumption policies",
+        "responses": {
+          "200": {
+            "description": "Wallet limits retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/credit-lots": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get active credit lots and expiry dates",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Credit lots retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/recharge-plans": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get list of active recharge plans with bonus values",
+        "responses": {
+          "200": {
+            "description": "Recharge plans retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/refund-requests": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get customer refund request history",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund requests retrieved"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Submit a refund request",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount",
+                  "reason"
+                ],
+                "properties": {
+                  "transactionId": {
+                    "type": "string",
+                    "example": "12"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "example": 50
+                  },
+                  "reason": {
+                    "type": "string",
+                    "example": "Call disconnected within 1 minute due to network issue"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Refund request submitted"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/refund-requests/{id}": {
+      "get": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Get refund request details",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund request details"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/refund-requests/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Wallet (Customer)"
+        ],
+        "summary": "Cancel pending refund request",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund request cancelled"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/orders": {
+      "post": {
+        "tags": [
+          "Payments & Recharge"
+        ],
+        "summary": "Create payment order for recharge",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 500
+                  },
+                  "planId": {
+                    "type": "string",
+                    "example": "uuid-plan-1"
+                  },
+                  "paymentGateway": {
+                    "type": "string",
+                    "enum": [
+                      "RAZORPAY",
+                      "CASHFREE",
+                      "PAYTM"
+                    ],
+                    "default": "RAZORPAY"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Payment order created"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/orders/{id}": {
+      "get": {
+        "tags": [
+          "Payments & Recharge"
+        ],
+        "summary": "Get payment order details",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payment order details"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/verify": {
+      "post": {
+        "tags": [
+          "Payments & Recharge"
+        ],
+        "summary": "Verify payment result and credit wallet atomically",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount"
+                ],
+                "properties": {
+                  "orderId": {
+                    "type": "string",
+                    "example": "paytm_009112322222"
+                  },
+                  "razorpay_order_id": {
+                    "type": "string",
+                    "example": "paytm_009112322222"
+                  },
+                  "paymentId": {
+                    "type": "string",
+                    "example": "paytm_paid_009112322222"
+                  },
+                  "razorpay_payment_id": {
+                    "type": "string",
+                    "example": "paytm_paid_009112322222"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "example": "123221222333"
+                  },
+                  "razorpay_signature": {
+                    "type": "string",
+                    "example": "123221222333"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "example": 500
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "example": "pay_NyXYZ987654321"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Payment verified and wallet credited"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/transactions/{id}": {
+      "get": {
+        "tags": [
+          "Payments & Recharge"
+        ],
+        "summary": "Get gateway payment transaction details",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payment details retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/webhooks/{provider}": {
+      "post": {
+        "tags": [
+          "Payments & Recharge"
+        ],
+        "summary": "Process payment gateway webhook callback",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "razorpay"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Webhook acknowledged"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing/start": {
+      "post": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Start consultation billing with initial fund reservation",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "astrologerId"
+                ],
+                "properties": {
+                  "astrologerId": {
+                    "type": "string",
+                    "example": "1"
+                  },
+                  "consultationType": {
+                    "type": "string",
+                    "enum": [
+                      "CHAT",
+                      "AUDIO",
+                      "VIDEO"
+                    ],
+                    "default": "CHAT"
+                  },
+                  "ratePerMinute": {
+                    "type": "number",
+                    "example": 20
+                  },
+                  "reserveMinutes": {
+                    "type": "number",
+                    "default": 5
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Billing started"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing/pause": {
+      "post": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Pause consultation billing",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing paused"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing/resume": {
+      "post": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Resume consultation billing",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing resumed"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing/stop": {
+      "post": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Stop billing, capture final charge, and release unused hold",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing stopped and settled"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing": {
+      "get": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Get consultation billing summary",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing summary"
+          }
+        }
+      }
+    },
+    "/api/v1/consultations/{id}/billing/entries": {
+      "get": {
+        "tags": [
+          "Consultation Billing"
+        ],
+        "summary": "Get consultation billing breakdown entries",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing entries"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Search and list customer wallets",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer wallets"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets/{userId}": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Get customer wallet details, sub-accounts, and recent activity",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer wallet details"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets/{userId}/credit": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Administrative manual wallet credit with audit reason",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount",
+                  "reason"
+                ],
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 100
+                  },
+                  "accountType": {
+                    "type": "string",
+                    "enum": [
+                      "REAL",
+                      "PROMOTIONAL",
+                      "REFUND"
+                    ],
+                    "default": "REAL"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "example": "Goodwill compensation approved by support lead"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Wallet credited successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets/{userId}/debit": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Administrative manual wallet debit with audit reason",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount",
+                  "reason"
+                ],
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 50
+                  },
+                  "reason": {
+                    "type": "string",
+                    "example": "Correction of accidental duplicate credit"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Wallet debited successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets/{userId}/block": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Block customer wallet from spending",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Wallet blocked"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallets/{userId}/unblock": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Unblock customer wallet",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Wallet unblocked"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/transactions": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Search all transactions across the platform",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All transactions"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/refunds": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "List customer refund requests for review",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund requests"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/refunds/{id}/approve": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Approve refund request and credit wallet",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund approved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/refunds/{id}/reject": {
+      "post": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Reject refund request",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refund rejected"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/reconciliation": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Gateway vs ledger reconciliation report",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reconciliation report"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/wallet/reports": {
+      "get": {
+        "tags": [
+          "Admin - Wallet & Finance"
+        ],
+        "summary": "Financial liability and revenue reports",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Financial reports"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -9453,6 +10586,22 @@
     {
       "name": "Astrology Chat (Astrologer)",
       "description": "Astrologer consultation request acceptance, rejection, and active session management"
+    },
+    {
+      "name": "Wallet (Customer)",
+      "description": "Customer wallet balance, accounts, holds, statements, limits, credit lots, and refund requests"
+    },
+    {
+      "name": "Payments & Recharge",
+      "description": "Recharge orders, payment verification, and gateway webhook processing"
+    },
+    {
+      "name": "Consultation Billing",
+      "description": "Consultation session timing, hold reservations, interval charges, and settlements"
+    },
+    {
+      "name": "Admin - Wallet & Finance",
+      "description": "Administrative wallet management, manual adjustments, refund approvals, reconciliation, and financial reports"
     }
   ]
 }
