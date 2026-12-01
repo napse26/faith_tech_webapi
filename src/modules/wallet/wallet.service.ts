@@ -442,20 +442,28 @@ export class WalletService {
    * Top-up verification and wallet credit.
    */
   async verifyTopupPayment(userId: bigint, dto: VerifyTopupDto) {
-    const idempotencyKey = `topup:${dto.orderId}:${dto.paymentId}`;
+    const orderId = (dto.orderId || dto.order_id || dto.razorpay_order_id || '').trim();
+    const paymentId = (dto.paymentId || dto.payment_id || dto.razorpay_payment_id || '').trim();
+    const idempotencyKey = dto.idempotencyKey || dto.idempotency_key || `topup:${orderId}:${paymentId}`;
+
+    if (!orderId || !paymentId) {
+      throw new BadRequestError('Both order ID and payment ID are required', 'MISSING_PAYMENT_IDENTIFIERS');
+    }
 
     const creditResult = await this.credit({
       userId,
       amount: dto.amount,
       transactionType: 'TOPUP',
-      referenceNo: dto.paymentId,
+      referenceNo: paymentId,
       idempotencyKey,
-      remarks: `Wallet recharge via payment order ${dto.orderId}`
+      remarks: `Wallet recharge via payment order ${orderId}`
     });
 
     return {
-      orderId: dto.orderId,
-      paymentId: dto.paymentId,
+      orderId,
+      paymentId,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
       amount: creditResult.amount,
       balanceAfter: creditResult.balanceAfter,
       status: 'SUCCESS',

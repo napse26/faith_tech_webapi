@@ -42,8 +42,15 @@ export interface CreateTopupOrderDto {
 }
 
 export interface VerifyTopupDto {
-  orderId: string;
-  paymentId: string;
+  orderId?: string;
+  order_id?: string;
+  razorpay_order_id?: string;
+  paymentId?: string;
+  payment_id?: string;
+  razorpay_payment_id?: string;
   signature?: string;
+  razorpay_signature?: string;
   amount: number;
+  idempotencyKey?: string;
+  idempotency_key?: string;
 }
