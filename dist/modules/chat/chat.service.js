@@ -6,6 +6,7 @@ const app_error_1 = require("../../common/errors/app-error");
 const wallet_service_1 = require("../wallet/wallet.service");
 const chat_billing_service_1 = require("./chat-billing.service");
 const socket_1 = require("../../realtime/socket");
+const presence_service_1 = require("../astrologer-presence/services/presence.service");
 class ChatService {
     /**
      * Helper: Resolves astrologer profile by user_id
@@ -31,6 +32,7 @@ class ChatService {
                 onboarding_status: 'APPROVED'
             },
             include: {
+                astrologer_presence: true,
                 users_astrologers_user_idTousers: {
                     select: { user_id: true, full_name: true }
                 }
@@ -41,6 +43,18 @@ class ChatService {
         }
         if (astrologer.is_busy) {
             throw new app_error_1.BadRequestError('Astrologer is currently busy in another consultation. Please try again shortly.', 'ASTROLOGER_BUSY');
+        }
+        if (astrologer.astrologer_presence) {
+            const p = astrologer.astrologer_presence;
+            if (p.status === 'ON_BREAK' || (p.is_on_break && (!p.break_expires_at || p.break_expires_at > new Date()))) {
+                throw new app_error_1.BadRequestError('Astrologer is currently on a break and not accepting new chats.', 'ASTROLOGER_ON_BREAK');
+            }
+            if (p.status === 'ON_CHAT' || p.status === 'ON_CALL' || p.status === 'BUSY') {
+                throw new app_error_1.BadRequestError('Astrologer is currently busy in another consultation. Please try again shortly.', 'ASTROLOGER_BUSY');
+            }
+            if (p.status === 'AWAY') {
+                throw new app_error_1.BadRequestError('Astrologer is currently away and not accepting consultations.', 'ASTROLOGER_AWAY');
+            }
         }
         // 2. Validate customer doesn't have an active or pending request already
         const existingActive = await database_1.prisma.chat_sessions.findFirst({
@@ -187,8 +201,19 @@ class ChatService {
             });
             throw new app_error_1.BadRequestError('Customer balance is no longer sufficient to begin chat', 'INSUFFICIENT_BALANCE');
         }
-        // Atomic acceptance & status lock
+        // Atomic acceptance & concurrency lock via PostgreSQL row-level FOR UPDATE
         const updated = await database_1.prisma.$transaction(async (tx) => {
+            // Lock astrologer row & validate no simultaneous active consultation / break
+            await presence_service_1.presenceService.assertAstrologerBookableInTransaction(astro.astrologer_id, tx, {
+                allowWhenNoDeviceInLegacy: true
+            });
+            // Re-verify chat session is still PENDING inside transaction to prevent race conditions
+            const lockedSession = await tx.chat_sessions.findUnique({
+                where: { chat_session_id: sessionId }
+            });
+            if (!lockedSession || lockedSession.status !== 'PENDING') {
+                throw new app_error_1.ConflictError('Chat request is no longer pending', 'CHAT_ALREADY_DECIDED');
+            }
             const activeSession = await tx.chat_sessions.update({
                 where: { chat_session_id: sessionId },
                 data: {
@@ -211,6 +236,12 @@ class ChatService {
                 }
             });
             return activeSession;
+        });
+        // Synchronize real-time presence to ON_CHAT & broadcast
+        await presence_service_1.presenceService.onConsultationStarted({
+            astrologerId: astro.astrologer_id,
+            consultationId: sessionId,
+            consultationType: 'CHAT'
         });
         // Debit first minute upfront
         await chat_billing_service_1.chatBillingService.startBilling(sessionId);

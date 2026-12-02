@@ -4,6 +4,7 @@ exports.chatBillingService = exports.ChatBillingService = void 0;
 const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const logger_1 = require("../../common/utils/logger");
+const presence_service_1 = require("../astrologer-presence/services/presence.service");
 class ChatBillingService {
     /**
      * Initializes billing upon astrologer acceptance.
@@ -181,6 +182,17 @@ class ChatBillingService {
             });
             return res;
         });
+        // Synchronize presence after chat session settlement (recalculates ONLINE / AWAY / OFFLINE)
+        try {
+            await presence_service_1.presenceService.onConsultationEnded({
+                astrologerId: session.astrologer_id,
+                consultationId: sessionId,
+                reason: endReason
+            });
+        }
+        catch (presErr) {
+            logger_1.logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence after chat settlement');
+        }
         logger_1.logger.info({ sessionId, billableMinutes, grossAmount, astrologerEarning }, 'Settled chat session successfully');
         return updated;
     }

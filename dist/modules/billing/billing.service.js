@@ -5,6 +5,7 @@ const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const app_error_1 = require("../../common/errors/app-error");
 const logger_1 = require("../../common/utils/logger");
+const presence_service_1 = require("../astrologer-presence/services/presence.service");
 class ConsultationBillingService {
     /**
      * 1. Start billing for a consultation session
@@ -35,24 +36,53 @@ class ConsultationBillingService {
             expiresInMinutes: 120
         });
         const now = new Date();
-        const session = await database_1.prisma.consultation_billing_sessions.upsert({
-            where: { session_id: sessionId },
-            create: {
-                session_id: sessionId,
-                consultation_type: params.consultationType || 'CHAT',
-                customer_user_id: params.customerUserId,
-                astrologer_id: params.astrologerId,
-                rate_per_minute: rate,
-                hold_reference: holdRef,
-                status: 'ACTIVE',
-                billing_started_at: now
-            },
-            update: {
-                status: 'ACTIVE',
-                billing_started_at: now,
-                hold_reference: holdRef,
-                updated_at: now
-            }
+        const consultType = (params.consultationType || 'CHAT').toUpperCase();
+        // Atomically lock astrologer row & create active billing session (prevents concurrent double-booking)
+        let session;
+        try {
+            session = await database_1.prisma.$transaction(async (tx) => {
+                await presence_service_1.presenceService.assertAstrologerBookableInTransaction(params.astrologerId, tx, {
+                    allowWhenNoDeviceInLegacy: true
+                });
+                const created = await tx.consultation_billing_sessions.upsert({
+                    where: { session_id: sessionId },
+                    create: {
+                        session_id: sessionId,
+                        consultation_type: consultType,
+                        customer_user_id: params.customerUserId,
+                        astrologer_id: params.astrologerId,
+                        rate_per_minute: rate,
+                        hold_reference: holdRef,
+                        status: 'ACTIVE',
+                        billing_started_at: now
+                    },
+                    update: {
+                        status: 'ACTIVE',
+                        consultation_type: consultType,
+                        billing_started_at: now,
+                        hold_reference: holdRef,
+                        updated_at: now
+                    }
+                });
+                await tx.astrologers.update({
+                    where: { astrologer_id: params.astrologerId },
+                    data: { is_busy: true }
+                });
+                return created;
+            });
+        }
+        catch (txError) {
+            // Automatically release pre-authorization hold if booking lock/validation fails
+            await wallet_service_1.walletService
+                .releaseHold(params.customerUserId, holdRef, 'Booking rejected due to astrologer unavailability or concurrency lock')
+                .catch(() => { });
+            throw txError;
+        }
+        // Synchronize real-time presence to ON_CHAT / ON_CALL / BUSY and broadcast
+        await presence_service_1.presenceService.onConsultationStarted({
+            astrologerId: params.astrologerId,
+            consultationId: sessionId,
+            consultationType: consultType
         });
         logger_1.logger.info({ sessionId, holdRef, holdAmount, rate }, 'Started consultation billing session');
         return {
@@ -199,6 +229,17 @@ class ConsultationBillingService {
                 status: 'CHARGED'
             }
         });
+        // Synchronize presence after consultation ends (recalculates ONLINE / AWAY / OFFLINE)
+        try {
+            await presence_service_1.presenceService.onConsultationEnded({
+                astrologerId: session.astrologer_id,
+                consultationId: sessionId,
+                reason: params?.reason || 'Consultation billing stopped'
+            });
+        }
+        catch (presErr) {
+            logger_1.logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence after billing stop');
+        }
         return {
             session_id: updated.session_id,
             billing_session_id: updated.session_id,

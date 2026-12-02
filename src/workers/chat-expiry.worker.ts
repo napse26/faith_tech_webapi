@@ -1,6 +1,7 @@
 import { prisma } from '../config/database';
 import { getSocketIO } from '../realtime/socket';
 import { logger } from '../common/utils/logger';
+import { presenceService } from '../modules/astrologer-presence/services/presence.service';
 
 let timer: NodeJS.Timeout | null = null;
 let isRunning = false;
@@ -49,11 +50,19 @@ export async function sweepExpiredChatRequests(): Promise<number> {
             }
           });
 
-          // 2. Ensure astrologer busy flag is reset
-          await tx.astrologers.update({
-            where: { astrologer_id: session.astrologer_id },
-            data: { is_busy: false }
+          // 2. Ensure astrologer busy flag is reset ONLY if no other active consultation exists
+          const activeOther = await tx.chat_sessions.findFirst({
+            where: {
+              astrologer_id: session.astrologer_id,
+              status: 'ACTIVE'
+            }
           });
+          if (!activeOther) {
+            await tx.astrologers.update({
+              where: { astrologer_id: session.astrologer_id },
+              data: { is_busy: false }
+            });
+          }
 
           // 3. Record audit event
           await tx.chat_session_events.create({
@@ -80,6 +89,15 @@ export async function sweepExpiredChatRequests(): Promise<number> {
           io.to(`user:${session.customer_user_id}`).emit('chat:request:expired', payload);
           io.to(`astrologer:${session.astrologer_id}`).emit('chat:request:expired', payload);
         }
+
+        // Recalculate presence safely so astrologer availability is accurate
+        presenceService
+          .recalculateAndSync({
+            astrologerId: session.astrologer_id,
+            changedBy: 'SYSTEM:CHAT_EXPIRY',
+            reason: 'Pending chat request expired'
+          })
+          .catch(() => {});
 
         logger.info(
           { sessionId: session.chat_session_id, astrologerId: session.astrologer_id },

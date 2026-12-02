@@ -2,22 +2,31 @@ import http from 'http';
 import { app } from './app';
 import { env } from './config/env';
 import { connectDatabase, disconnectDatabase } from './config/database';
+import { initRedis, disconnectRedis, onRedisReconnect } from './config/redis';
 import { logger } from './common/utils/logger';
 import { initSocketIO, closeSocketIO } from './realtime/socket';
 import { startAllWorkers, stopAllWorkers } from './workers';
+import { runPresenceReconciliation } from './modules/astrologer-presence/workers/presence-reconciliation.worker';
 
 async function bootstrap() {
   try {
-    // Validate database connection
+    // 1. Validate database connection
     logger.info('Connecting to PostgreSQL database...');
     await connectDatabase();
     logger.info('Connected to PostgreSQL successfully.');
 
-    // Create Node HTTP server and bind Socket.IO
-    const server = http.createServer(app);
-    initSocketIO(server);
+    // 2. Initialize Redis (enters controlled degraded mode if unavailable, never crashes)
+    await initRedis();
+    onRedisReconnect(async () => {
+      logger.info('Redis reconnected — triggering automatic presence reconciliation...');
+      await runPresenceReconciliation();
+    });
 
-    // Start background asynchronous workers (chat expiry sweeper, per-minute billing engine, outbox dispatcher)
+    // 3. Create Node HTTP server and bind Socket.IO (with optional Redis Adapter)
+    const server = http.createServer(app);
+    await initSocketIO(server);
+
+    // 4. Start background asynchronous workers (chat, billing, outbox, presence expiration & reconciliation)
     startAllWorkers();
 
     server.listen(env.PORT, '0.0.0.0', () => {
@@ -34,6 +43,7 @@ async function bootstrap() {
       logger.info(`${signal} received. Initiating graceful shutdown...`);
       stopAllWorkers();
       await closeSocketIO();
+      await disconnectRedis();
 
       server.close(async () => {
         logger.info('HTTP server closed.');

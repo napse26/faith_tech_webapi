@@ -292,6 +292,9 @@ model astrologers {
   user_consultation_sessions_detail    user_consultation_sessions_detail[]
   chat_sessions                        chat_sessions[]
   consultation_billing_sessions        consultation_billing_sessions[]
+  astrologer_presence                  astrologer_presence?
+  astrologer_device_sessions           astrologer_device_sessions[]
+  astrologer_presence_logs             astrologer_presence_logs[]
 
   @@index([onboarding_status], map: "idx_astrologers_onboarding_status")
   @@index([is_online, is_verified, onboarding_status], map: "idx_astrologers_online_verified")
@@ -1467,4 +1470,81 @@ model consultation_billing_entries {
   billed_at                     DateTime?                     @default(now()) @db.Timestamptz(6)
   consultation_billing_sessions consultation_billing_sessions @relation(fields: [session_id], references: [session_id], onDelete: Cascade, onUpdate: NoAction)
   wallet_transactions           wallet_transactions?          @relation(fields: [wallet_transaction_id], references: [wallet_transaction_id], onDelete: SetNull, onUpdate: NoAction)
+}
+
+enum PresenceStatus {
+  ONLINE
+  OFFLINE
+  BUSY
+  ON_CHAT
+  ON_CALL
+  ON_BREAK
+  AWAY
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  DISCONNECTED
+}
+
+model astrologer_presence {
+  id                        String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id             BigInt           @unique
+  status                    PresenceStatus   @default(OFFLINE)
+  connection_status         ConnectionStatus @default(DISCONNECTED)
+  is_available              Boolean          @default(false)
+  is_on_break               Boolean          @default(false)
+  break_reason              String?          @db.VarChar(255)
+  break_started_at          DateTime?        @db.Timestamptz(6)
+  break_expires_at          DateTime?        @db.Timestamptz(6)
+  last_heartbeat_at         DateTime?        @db.Timestamptz(6)
+  last_online_at            DateTime?        @db.Timestamptz(6)
+  last_offline_at           DateTime?        @db.Timestamptz(6)
+  current_consultation_id   String?          @db.VarChar(100)
+  current_consultation_type String?          @db.VarChar(30)
+  created_at                DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime         @default(now()) @db.Timestamptz(6)
+  astrologers               astrologers      @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([status], map: "idx_astro_presence_status")
+  @@index([last_heartbeat_at], map: "idx_astro_presence_last_heartbeat")
+  @@index([created_at], map: "idx_astro_presence_created_at")
+}
+
+model astrologer_device_sessions {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id     BigInt
+  device_id         String      @db.VarChar(255)
+  socket_session_id String?     @db.VarChar(255)
+  is_connected      Boolean     @default(true)
+  last_heartbeat_at DateTime?   @db.Timestamptz(6)
+  connected_at      DateTime    @default(now()) @db.Timestamptz(6)
+  disconnected_at   DateTime?   @db.Timestamptz(6)
+  created_at        DateTime    @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime    @default(now()) @db.Timestamptz(6)
+  astrologers       astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([astrologer_id, device_id], map: "uq_astro_device_session")
+  @@index([astrologer_id], map: "idx_astro_dev_sess_astrologer")
+  @@index([astrologer_id, is_connected], map: "idx_astro_dev_sess_connected")
+  @@index([last_heartbeat_at], map: "idx_astro_dev_sess_heartbeat")
+  @@index([socket_session_id], map: "idx_astro_dev_sess_socket")
+  @@index([created_at], map: "idx_astro_dev_sess_created")
+}
+
+model astrologer_presence_logs {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id   BigInt
+  previous_status PresenceStatus?
+  new_status      PresenceStatus
+  changed_by      String          @db.VarChar(100)
+  reason          String?         @db.VarChar(255)
+  metadata        Json?
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  astrologers     astrologers     @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([astrologer_id], map: "idx_astro_pres_log_astrologer")
+  @@index([new_status], map: "idx_astro_pres_log_status")
+  @@index([created_at(sort: Desc)], map: "idx_astro_pres_log_created_at")
+  @@index([astrologer_id, created_at(sort: Desc)], map: "idx_astro_pres_log_astro_time")
 }

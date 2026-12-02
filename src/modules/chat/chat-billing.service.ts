@@ -1,6 +1,7 @@
 import { prisma } from '../../config/database';
 import { walletService } from '../wallet/wallet.service';
 import { logger } from '../../common/utils/logger';
+import { presenceService } from '../astrologer-presence/services/presence.service';
 
 export class ChatBillingService {
   /**
@@ -204,6 +205,17 @@ export class ChatBillingService {
 
       return res;
     });
+
+    // Synchronize presence after chat session settlement (recalculates ONLINE / AWAY / OFFLINE)
+    try {
+      await presenceService.onConsultationEnded({
+        astrologerId: session.astrologer_id,
+        consultationId: sessionId,
+        reason: endReason
+      });
+    } catch (presErr: any) {
+      logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence after chat settlement');
+    }
 
     logger.info({ sessionId, billableMinutes, grossAmount, astrologerEarning }, 'Settled chat session successfully');
     return updated;

@@ -6,6 +6,7 @@ exports.stopChatExpiryWorker = stopChatExpiryWorker;
 const database_1 = require("../config/database");
 const socket_1 = require("../realtime/socket");
 const logger_1 = require("../common/utils/logger");
+const presence_service_1 = require("../modules/astrologer-presence/services/presence.service");
 let timer = null;
 let isRunning = false;
 /**
@@ -48,11 +49,19 @@ async function sweepExpiredChatRequests() {
                             updated_at: now
                         }
                     });
-                    // 2. Ensure astrologer busy flag is reset
-                    await tx.astrologers.update({
-                        where: { astrologer_id: session.astrologer_id },
-                        data: { is_busy: false }
+                    // 2. Ensure astrologer busy flag is reset ONLY if no other active consultation exists
+                    const activeOther = await tx.chat_sessions.findFirst({
+                        where: {
+                            astrologer_id: session.astrologer_id,
+                            status: 'ACTIVE'
+                        }
                     });
+                    if (!activeOther) {
+                        await tx.astrologers.update({
+                            where: { astrologer_id: session.astrologer_id },
+                            data: { is_busy: false }
+                        });
+                    }
                     // 3. Record audit event
                     await tx.chat_session_events.create({
                         data: {
@@ -76,6 +85,14 @@ async function sweepExpiredChatRequests() {
                     io.to(`user:${session.customer_user_id}`).emit('chat:request:expired', payload);
                     io.to(`astrologer:${session.astrologer_id}`).emit('chat:request:expired', payload);
                 }
+                // Recalculate presence safely so astrologer availability is accurate
+                presence_service_1.presenceService
+                    .recalculateAndSync({
+                    astrologerId: session.astrologer_id,
+                    changedBy: 'SYSTEM:CHAT_EXPIRY',
+                    reason: 'Pending chat request expired'
+                })
+                    .catch(() => { });
                 logger_1.logger.info({ sessionId: session.chat_session_id, astrologerId: session.astrologer_id }, 'Chat request expired due to astrologer response timeout');
             }
             catch (sessionErr) {

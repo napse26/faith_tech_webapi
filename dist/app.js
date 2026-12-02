@@ -35,6 +35,11 @@ const billing_routes_1 = require("./modules/billing/billing.routes");
 const admin_wallet_routes_1 = require("./modules/admin-wallet/admin-wallet.routes");
 const chat_routes_1 = require("./modules/chat/chat.routes");
 const astrologer_chat_routes_1 = require("./modules/chat/astrologer-chat.routes");
+const astrologer_presence_routes_1 = require("./modules/astrologer-presence/routes/astrologer-presence.routes");
+const customer_presence_routes_1 = require("./modules/astrologer-presence/routes/customer-presence.routes");
+const admin_presence_routes_1 = require("./modules/astrologer-presence/routes/admin-presence.routes");
+const env_1 = require("./config/env");
+const redis_1 = require("./config/redis");
 // Ensure BigInt values serialize cleanly to JSON
 BigInt.prototype.toJSON = function () {
     return Number(this);
@@ -48,7 +53,22 @@ function createApp() {
         contentSecurityPolicy: false, // Disables Helmet CSP so Swagger UI and HTTP IP deployments load reliably
         crossOriginResourcePolicy: { policy: 'cross-origin' }
     }));
-    app.use((0, cors_1.default)());
+    const corsAllowlist = [env_1.env.FRONTEND_ASTROLOGER_URL, env_1.env.FRONTEND_CUSTOMER_URL]
+        .map((u) => u?.trim())
+        .filter((u) => Boolean(u));
+    app.use((0, cors_1.default)({
+        origin: corsAllowlist.length > 0 && env_1.env.NODE_ENV === 'production'
+            ? (origin, callback) => {
+                if (!origin || corsAllowlist.includes(origin)) {
+                    callback(null, true);
+                }
+                else {
+                    callback(null, false);
+                }
+            }
+            : true,
+        credentials: true
+    }));
     app.use(express_1.default.json({ limit: '1mb' }));
     app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
     // Request correlation / trace ID
@@ -82,6 +102,7 @@ function createApp() {
             await database_1.prisma.$queryRaw `SELECT 1`;
             res.status(200).json((0, api_response_1.createSuccessResponse)({
                 database: 'CONNECTED',
+                redis: (0, redis_1.isRedisAvailable)() ? 'CONNECTED' : 'DEGRADED',
                 status: 'READY'
             }, 'Service and database are ready', req.traceId));
         }
@@ -118,7 +139,10 @@ function createApp() {
     app.use('/api/v1/users', profile_routes_1.profileRoutes);
     app.use('/api/v1/users', birth_details_routes_1.birthDetailsRoutes);
     app.use('/api/v1/users', user_routes_1.userRoutes);
+    app.use('/api/v1/astrologer/presence', astrologer_presence_routes_1.astrologerPresenceRoutes);
+    app.use('/api/v1/astrologers', customer_presence_routes_1.customerPresenceRoutes);
     app.use('/api/v1/astrologers', astrologer_routes_1.astrologerRoutes);
+    app.use('/api/v1/admin/astrologers', admin_presence_routes_1.adminPresenceRoutes);
     app.use('/api/v1/admin/astrologers', admin_astrologer_routes_1.adminAstrologerRoutes);
     app.use('/api/v1/poojas', pooja_routes_1.poojaRoutes);
     app.use('/api/v1/pooja-bookings', pooja_booking_routes_1.poojaBookingRoutes);

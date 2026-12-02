@@ -1,0 +1,176 @@
+{
+  "info": {
+    "name": "FaithTech Real-Time Astrologer Presence API",
+    "description": "Complete Postman collection for Astrologer, Customer, and Admin Real-Time Presence Management APIs.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "astrologerToken", "value": "" },
+    { "key": "customerToken", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "astrologerId", "value": "1" },
+    { "key": "deviceId", "value": "DEVICE_UUID_001" }
+  ],
+  "item": [
+    {
+      "name": "A. Astrologer Presence (Self)",
+      "item": [
+        {
+          "name": "1. Go Online",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"deviceId\": \"{{deviceId}}\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/online"
+          }
+        },
+        {
+          "name": "2. Send Heartbeat",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"deviceId\": \"{{deviceId}}\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/heartbeat"
+          }
+        },
+        {
+          "name": "3. Update Availability",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"isAvailable\": false,\n  \"deviceId\": \"{{deviceId}}\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/availability"
+          }
+        },
+        {
+          "name": "4. Start Break",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Personal break\",\n  \"durationMinutes\": 30\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/break"
+          }
+        },
+        {
+          "name": "5. Resume After Break",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"deviceId\": \"{{deviceId}}\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/resume"
+          }
+        },
+        {
+          "name": "6. Get Own Presence",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{astrologerToken}}" }],
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/me"
+          }
+        },
+        {
+          "name": "7. Go Offline",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"deviceId\": \"{{deviceId}}\",\n  \"allDevices\": false\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/presence/offline"
+          }
+        }
+      ]
+    },
+    {
+      "name": "B. Customer Presence (Public)",
+      "item": [
+        {
+          "name": "1. List Astrologers (with Live Status)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers?page=1&limit=10"
+          }
+        },
+        {
+          "name": "2. List Online Astrologers",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers/online?page=1&limit=20&sortBy=rating"
+          }
+        },
+        {
+          "name": "3. Get Single Astrologer Presence",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers/{{astrologerId}}/presence"
+          }
+        },
+        {
+          "name": "4. Bulk Presence Lookup",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers/presence/bulk?ids=1,2,5"
+          }
+        }
+      ]
+    },
+    {
+      "name": "C. Admin Presence Management",
+      "item": [
+        {
+          "name": "1. Live Presence Dashboard",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/astrologers/presence?page=1&limit=20"
+          }
+        },
+        {
+          "name": "2. Presence Analytics",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/astrologers/presence/analytics"
+          }
+        },
+        {
+          "name": "3. Presence Audit History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/astrologers/{{astrologerId}}/presence/history?page=1&limit=20"
+          }
+        },
+        {
+          "name": "4. Admin Availability Override",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"isAvailable\": false,\n  \"reason\": \"Routine audit check\",\n  \"forceOffline\": false\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/astrologers/{{astrologerId}}/presence/availability"
+          }
+        }
+      ]
+    }
+  ]
+}

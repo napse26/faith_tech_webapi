@@ -10544,6 +10544,667 @@
           }
         }
       }
+    },
+    "/api/v1/astrologer/presence/online": {
+      "post": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Go Online",
+        "description": "Validates astrologer JWT & approval status, registers device session, sets availability enabled, records heartbeat, recalculates presence, and broadcasts live update.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  },
+                  "socketSessionId": {
+                    "type": "string",
+                    "example": "socket_abc123"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Astrologer is now online"
+          },
+          "403": {
+            "description": "Not an approved astrologer"
+          },
+          "409": {
+            "description": "Active consultation in progress"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/offline": {
+      "post": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Go Offline (Device-Aware)",
+        "description": "Disconnects current device session. Does NOT force OFFLINE if another valid device remains connected unless allDevices=true.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  },
+                  "allDevices": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Presence updated"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/heartbeat": {
+      "post": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Send Presence Heartbeat",
+        "description": "Verifies device session belongs to authenticated astrologer, refreshes Redis TTL (45s), and throttles PostgreSQL persistence.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "deviceId"
+                ],
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Heartbeat recorded"
+          },
+          "400": {
+            "description": "Expired device session"
+          },
+          "403": {
+            "description": "Invalid device session"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/availability": {
+      "put": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Update Consultation Availability",
+        "description": "Enables (ONLINE) or disables (AWAY) consultation availability without overriding an active consultation.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "isAvailable"
+                ],
+                "properties": {
+                  "isAvailable": {
+                    "type": "boolean",
+                    "example": true
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Availability updated"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/break": {
+      "put": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Start Break (ON_BREAK)",
+        "description": "Marks astrologer ON_BREAK with optional automatic expiration duration. Cannot interrupt an active consultation.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "example": "Personal break"
+                  },
+                  "durationMinutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 480,
+                    "example": 30
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Astrologer is now ON_BREAK"
+          },
+          "409": {
+            "description": "Active consultation in progress"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/resume": {
+      "put": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Resume After Break",
+        "description": "Ends active break and recalculates effective status (returns ONLINE only if connected, available, and not busy).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "example": "DEVICE_UUID_001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resumed after break"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/presence/me": {
+      "get": {
+        "tags": [
+          "Astrologer Presence (Self)"
+        ],
+        "summary": "Get Own Live Presence",
+        "description": "Returns effective status, connection state, availability preference, break state, last heartbeat, active consultation info, and connected device count.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Own presence retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologers/online": {
+      "get": {
+        "tags": [
+          "Astrologer Presence (Customer)"
+        ],
+        "summary": "List Online Astrologers",
+        "description": "Returns currently ONLINE approved astrologers with pagination, sorting, rating, specialization, language, and consultation type filters.",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          },
+          {
+            "name": "sortBy",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "default",
+                "rating",
+                "experience",
+                "price_asc",
+                "price_desc"
+              ]
+            }
+          },
+          {
+            "name": "minRating",
+            "in": "query",
+            "schema": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 5
+            }
+          },
+          {
+            "name": "specializationId",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "languageId",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "consultationType",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "CHAT",
+                "CALL",
+                "VIDEO"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Online astrologers retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologers/{id}/presence": {
+      "get": {
+        "tags": [
+          "Astrologer Presence (Customer)"
+        ],
+        "summary": "Get Single Astrologer Presence",
+        "description": "Returns effective status, bookability flags (canAcceptChat, canAcceptCall), and lastSeenAt without exposing internal device or Redis details.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Astrologer presence retrieved"
+          },
+          "404": {
+            "description": "Astrologer not found"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologers/presence/bulk": {
+      "get": {
+        "tags": [
+          "Astrologer Presence (Customer)"
+        ],
+        "summary": "Bulk Presence Lookup (Query)",
+        "description": "Efficiently fetches live statuses for up to 100 astrologer IDs in a single batched Redis MGET + PostgreSQL query.",
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated astrologer IDs (e.g., 1,2,5)",
+            "schema": {
+              "type": "string",
+              "example": "1,2,5"
+            }
+          },
+          {
+            "name": "astrologerIds",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated astrologer IDs",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bulk presence retrieved"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Astrologer Presence (Customer)"
+        ],
+        "summary": "Bulk Presence Lookup (Body)",
+        "description": "POST alternative for large lists of astrologer IDs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "astrologerIds"
+                ],
+                "properties": {
+                  "astrologerIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "example": [
+                      1,
+                      2,
+                      5
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bulk presence retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/presence": {
+      "get": {
+        "tags": [
+          "Admin - Astrologer Presence"
+        ],
+        "summary": "List All Live Astrologer Presences (Admin)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ONLINE",
+                "OFFLINE",
+                "BUSY",
+                "ON_CHAT",
+                "ON_CALL",
+                "ON_BREAK",
+                "AWAY"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live astrologer presence list"
+          },
+          "403": {
+            "description": "Admin role required"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/presence/analytics": {
+      "get": {
+        "tags": [
+          "Admin - Astrologer Presence"
+        ],
+        "summary": "Presence Analytics (Admin)",
+        "description": "Returns counts per status, active consultation count, connected devices, daily online duration, and Redis connectivity state.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Presence analytics retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/{id}/presence/history": {
+      "get": {
+        "tags": [
+          "Admin - Astrologer Presence"
+        ],
+        "summary": "Presence Audit History (Admin)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit history retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/{id}/presence/availability": {
+      "put": {
+        "tags": [
+          "Admin - Astrologer Presence"
+        ],
+        "summary": "Administrative Availability Override",
+        "description": "Overrides astrologer availability with mandatory reason and audit trail. Never makes an astrologer bookable during an active consultation.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "isAvailable",
+                  "reason"
+                ],
+                "properties": {
+                  "isAvailable": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "reason": {
+                    "type": "string",
+                    "example": "Compliance verification in progress"
+                  },
+                  "forceOffline": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Override applied"
+          },
+          "409": {
+            "description": "Cannot override during active consultation"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -10602,6 +11263,18 @@
     {
       "name": "Admin - Wallet & Finance",
       "description": "Administrative wallet management, manual adjustments, refund approvals, reconciliation, and financial reports"
+    },
+    {
+      "name": "Astrologer Presence (Self)",
+      "description": "Real-time presence, heartbeat, availability, and break management for astrologers"
+    },
+    {
+      "name": "Astrologer Presence (Customer)",
+      "description": "Public customer-facing online astrologer listing, single & bulk live presence APIs"
+    },
+    {
+      "name": "Admin - Astrologer Presence",
+      "description": "Live presence monitoring, analytics, audit history, and administrative availability overrides"
     }
   ]
 }

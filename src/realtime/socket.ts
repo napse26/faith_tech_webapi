@@ -1,29 +1,67 @@
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import Redis from 'ioredis';
 import { sessionService } from '../modules/sessions/session.service';
 import { prisma } from '../config/database';
+import { env } from '../config/env';
+import { createRedisPubSubClients } from '../config/redis';
 import { logger } from '../common/utils/logger';
+import {
+  registerPresenceSocketHandlers,
+  PresenceAwareSocket
+} from '../modules/astrologer-presence/sockets/presence.gateway';
 
 let io: SocketIOServer | null = null;
+let redisPubClient: Redis | null = null;
+let redisSubClient: Redis | null = null;
 
-export interface AuthenticatedSocket extends Socket {
+export interface AuthenticatedSocket extends PresenceAwareSocket {
   userId?: bigint;
   astrologerId?: bigint;
+  astrologerApproved?: boolean;
   userRole?: string;
+  userRoles?: string[];
+  deviceId?: string;
+  sessionId?: string;
+}
+
+function getCorsOrigins(): string | string[] {
+  const allowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
+    .map((u) => u?.trim())
+    .filter((u): u is string => Boolean(u));
+
+  if (allowlist.length > 0 && env.NODE_ENV === 'production') {
+    return allowlist;
+  }
+  return '*';
 }
 
 /**
- * Initializes the Socket.IO server and binds authentication and event handlers.
+ * Initializes the Socket.IO server on the existing Express HTTP server,
+ * optionally attaches the Redis Pub/Sub adapter for multi-instance scaling,
+ * and binds JWT authentication + chat & presence handlers.
  */
-export function initSocketIO(httpServer: HttpServer): SocketIOServer {
+export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServer> {
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: '*',
-      methods: ['GET', 'POST']
+      origin: getCorsOrigins(),
+      methods: ['GET', 'POST'],
+      credentials: true
     },
+    transports: ['websocket', 'polling'],
     pingTimeout: 30000,
     pingInterval: 10000
   });
+
+  // Attach Socket.IO Redis Adapter when Redis is configured and reachable
+  const pubSub = await createRedisPubSubClients();
+  if (pubSub) {
+    redisPubClient = pubSub.pubClient;
+    redisSubClient = pubSub.subClient;
+    io.adapter(createAdapter(redisPubClient, redisSubClient));
+    logger.info('Socket.IO Redis adapter attached for multi-instance broadcasting.');
+  }
 
   // Socket Authentication Middleware
   io.use(async (socket: AuthenticatedSocket, next) => {
@@ -43,18 +81,65 @@ export function initSocketIO(httpServer: HttpServer): SocketIOServer {
         return next(new Error('Invalid or expired authentication token'));
       }
 
-      const userId = BigInt(payload.sub);
-      socket.userId = userId;
-      socket.userRole = (payload as any).role || (payload as any).roles?.[0] || 'CUSTOMER';
+      // Verify active session (revocation & expiration check)
+      if (payload.sid) {
+        const session = await prisma.user_sessions.findUnique({
+          where: { id: payload.sid },
+          select: { id: true, revoked_at: true, expires_at: true }
+        });
 
-      // Check if user is also an astrologer
+        if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
+          return next(new Error('Session has been revoked or expired'));
+        }
+        socket.sessionId = session.id;
+      }
+
+      const userId = BigInt(payload.sub);
+
+      // Load user status and roles from PostgreSQL
+      const user = await prisma.users.findUnique({
+        where: { user_id: userId },
+        select: {
+          user_id: true,
+          status: true,
+          is_active: true,
+          user_roles: {
+            include: { roles: true }
+          }
+        }
+      });
+
+      if (!user) {
+        return next(new Error('User account not found'));
+      }
+
+      const accountStatus = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+      if (accountStatus === 'BLOCKED' || accountStatus === 'SUSPENDED') {
+        return next(new Error('Account is blocked or suspended'));
+      }
+
+      const userRoles = user.user_roles
+        .map((ur) => ur.roles?.role_name)
+        .filter((r): r is string => Boolean(r));
+
+      socket.userId = userId;
+      socket.userRoles = userRoles.length > 0 ? userRoles : ['CUSTOMER'];
+      socket.userRole = socket.userRoles[0];
+
+      const rawDeviceId = socket.handshake.auth?.deviceId || socket.handshake.headers?.['x-device-id'];
+      if (rawDeviceId && typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0) {
+        socket.deviceId = rawDeviceId.trim().slice(0, 255);
+      }
+
+      // Check if user is an astrologer and verify approval status
       const astro = await prisma.astrologers.findUnique({
         where: { user_id: userId },
-        select: { astrologer_id: true }
+        select: { astrologer_id: true, onboarding_status: true }
       });
 
       if (astro) {
         socket.astrologerId = astro.astrologer_id;
+        socket.astrologerApproved = astro.onboarding_status === 'APPROVED';
       }
 
       next();
@@ -69,9 +154,12 @@ export function initSocketIO(httpServer: HttpServer): SocketIOServer {
     const userId = socket.userId?.toString();
     const astrologerId = socket.astrologerId?.toString();
 
-    logger.info({ socketId: socket.id, userId, astrologerId }, 'Socket.IO client connected');
+    logger.info(
+      { socketId: socket.id, userId, astrologerId, deviceId: socket.deviceId },
+      'Socket.IO client connected'
+    );
 
-    // Automatically join personal user notification room
+    // Automatically join personal user notification room (existing chat behavior)
     if (userId) {
       socket.join(`user:${userId}`);
     }
@@ -80,6 +168,13 @@ export function initSocketIO(httpServer: HttpServer): SocketIOServer {
     if (astrologerId) {
       socket.join(`astrologer:${astrologerId}`);
     }
+
+    // Register Real-Time Astrologer Presence rooms & events
+    registerPresenceSocketHandlers(socket);
+
+    // =========================================================================
+    // EXISTING CHAT SOCKET EVENTS (Preserved 100% intact)
+    // =========================================================================
 
     // Join a specific chat room
     socket.on('chat:join', async (data: { sessionId: string }) => {
@@ -178,7 +273,7 @@ export function getSocketIO(): SocketIOServer | null {
 }
 
 /**
- * Closes the Socket.IO instance cleanly on shutdown.
+ * Closes the Socket.IO instance and Redis Pub/Sub clients cleanly on shutdown.
  */
 export async function closeSocketIO(): Promise<void> {
   if (io) {
@@ -189,5 +284,21 @@ export async function closeSocketIO(): Promise<void> {
         resolve();
       });
     });
+  }
+  if (redisPubClient) {
+    try {
+      await redisPubClient.quit();
+    } catch {
+      redisPubClient.disconnect();
+    }
+    redisPubClient = null;
+  }
+  if (redisSubClient) {
+    try {
+      await redisSubClient.quit();
+    } catch {
+      redisSubClient.disconnect();
+    }
+    redisSubClient = null;
   }
 }

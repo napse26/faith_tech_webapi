@@ -29,6 +29,11 @@ import { consultationBillingRoutes } from './modules/billing/billing.routes';
 import { adminWalletRoutes } from './modules/admin-wallet/admin-wallet.routes';
 import { chatRoutes } from './modules/chat/chat.routes';
 import { astrologerChatRoutes } from './modules/chat/astrologer-chat.routes';
+import { astrologerPresenceRoutes } from './modules/astrologer-presence/routes/astrologer-presence.routes';
+import { customerPresenceRoutes } from './modules/astrologer-presence/routes/customer-presence.routes';
+import { adminPresenceRoutes } from './modules/astrologer-presence/routes/admin-presence.routes';
+import { env } from './config/env';
+import { isRedisAvailable } from './config/redis';
 
 // Ensure BigInt values serialize cleanly to JSON
 (BigInt.prototype as any).toJSON = function () {
@@ -48,7 +53,25 @@ export function createApp(): Express {
       crossOriginResourcePolicy: { policy: 'cross-origin' }
     })
   );
-  app.use(cors());
+  const corsAllowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
+    .map((u) => u?.trim())
+    .filter((u): u is string => Boolean(u));
+
+  app.use(
+    cors({
+      origin:
+        corsAllowlist.length > 0 && env.NODE_ENV === 'production'
+          ? (origin, callback) => {
+              if (!origin || corsAllowlist.includes(origin)) {
+                callback(null, true);
+              } else {
+                callback(null, false);
+              }
+            }
+          : true,
+      credentials: true
+    })
+  );
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -100,6 +123,7 @@ export function createApp(): Express {
         createSuccessResponse(
           {
             database: 'CONNECTED',
+            redis: isRedisAvailable() ? 'CONNECTED' : 'DEGRADED',
             status: 'READY'
           },
           'Service and database are ready',
@@ -150,7 +174,10 @@ export function createApp(): Express {
   app.use('/api/v1/users', profileRoutes);
   app.use('/api/v1/users', birthDetailsRoutes);
   app.use('/api/v1/users', userRoutes);
+  app.use('/api/v1/astrologer/presence', astrologerPresenceRoutes);
+  app.use('/api/v1/astrologers', customerPresenceRoutes);
   app.use('/api/v1/astrologers', astrologerRoutes);
+  app.use('/api/v1/admin/astrologers', adminPresenceRoutes);
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);
   app.use('/api/v1/poojas', poojaRoutes);
   app.use('/api/v1/pooja-bookings', poojaBookingRoutes);

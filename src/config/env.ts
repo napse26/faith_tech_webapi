@@ -10,6 +10,24 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().optional().default(''),
   REDIS_URL: z.string().optional().default(''),
+  REDIS_PASSWORD: z.string().optional().default(''),
+  HEARTBEAT_INTERVAL: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 15000))
+    .default('15000'),
+  PRESENCE_TTL: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 45000))
+    .default('45000'),
+  PRESENCE_RECONCILIATION_INTERVAL: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 30000))
+    .default('30000'),
+  FRONTEND_ASTROLOGER_URL: z.string().optional().default(''),
+  FRONTEND_CUSTOMER_URL: z.string().optional().default(''),
 
   JWT_ISSUER: z.string().default('dharmadarshan-api'),
   JWT_AUDIENCE: z.string().default('dharmadarshan-mobile'),

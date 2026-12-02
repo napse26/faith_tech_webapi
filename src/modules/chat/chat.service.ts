@@ -11,6 +11,7 @@ import {
 } from './chat.types';
 import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
+import { presenceService } from '../astrologer-presence/services/presence.service';
 
 export class ChatService {
   /**
@@ -39,6 +40,7 @@ export class ChatService {
         onboarding_status: 'APPROVED'
       },
       include: {
+        astrologer_presence: true,
         users_astrologers_user_idTousers: {
           select: { user_id: true, full_name: true }
         }
@@ -51,6 +53,19 @@ export class ChatService {
 
     if (astrologer.is_busy) {
       throw new BadRequestError('Astrologer is currently busy in another consultation. Please try again shortly.', 'ASTROLOGER_BUSY');
+    }
+
+    if (astrologer.astrologer_presence) {
+      const p = astrologer.astrologer_presence;
+      if (p.status === 'ON_BREAK' || (p.is_on_break && (!p.break_expires_at || p.break_expires_at > new Date()))) {
+        throw new BadRequestError('Astrologer is currently on a break and not accepting new chats.', 'ASTROLOGER_ON_BREAK');
+      }
+      if (p.status === 'ON_CHAT' || p.status === 'ON_CALL' || p.status === 'BUSY') {
+        throw new BadRequestError('Astrologer is currently busy in another consultation. Please try again shortly.', 'ASTROLOGER_BUSY');
+      }
+      if (p.status === 'AWAY') {
+        throw new BadRequestError('Astrologer is currently away and not accepting consultations.', 'ASTROLOGER_AWAY');
+      }
     }
 
     // 2. Validate customer doesn't have an active or pending request already
@@ -223,8 +238,21 @@ export class ChatService {
       throw new BadRequestError('Customer balance is no longer sufficient to begin chat', 'INSUFFICIENT_BALANCE');
     }
 
-    // Atomic acceptance & status lock
+    // Atomic acceptance & concurrency lock via PostgreSQL row-level FOR UPDATE
     const updated = await prisma.$transaction(async (tx) => {
+      // Lock astrologer row & validate no simultaneous active consultation / break
+      await presenceService.assertAstrologerBookableInTransaction(astro.astrologer_id, tx, {
+        allowWhenNoDeviceInLegacy: true
+      });
+
+      // Re-verify chat session is still PENDING inside transaction to prevent race conditions
+      const lockedSession = await tx.chat_sessions.findUnique({
+        where: { chat_session_id: sessionId }
+      });
+      if (!lockedSession || lockedSession.status !== 'PENDING') {
+        throw new ConflictError('Chat request is no longer pending', 'CHAT_ALREADY_DECIDED');
+      }
+
       const activeSession = await tx.chat_sessions.update({
         where: { chat_session_id: sessionId },
         data: {
@@ -250,6 +278,13 @@ export class ChatService {
       });
 
       return activeSession;
+    });
+
+    // Synchronize real-time presence to ON_CHAT & broadcast
+    await presenceService.onConsultationStarted({
+      astrologerId: astro.astrologer_id,
+      consultationId: sessionId,
+      consultationType: 'CHAT'
     });
 
     // Debit first minute upfront

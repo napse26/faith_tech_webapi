@@ -1,5 +1,7 @@
 import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { presenceService } from '../astrologer-presence/services/presence.service';
+import { PublicAstrologerPresence } from '../astrologer-presence/types/presence.types';
 import {
   ApplyAstrologerDto,
   UpdateAstrologerProfileDto,
@@ -1037,6 +1039,22 @@ export class AstrologerService {
 
   async getOnlineStatus(userId: bigint) {
     const astro = await this.getAstrologerByUserId(userId);
+    if (astro.onboarding_status === 'APPROVED') {
+      const own = await presenceService.getOwnPresence(userId);
+      return {
+        astrologerId: astro.astrologer_id,
+        onboardingStatus: astro.onboarding_status,
+        status: own.status,
+        connectionStatus: own.connectionStatus,
+        isOnline: own.status !== 'OFFLINE',
+        isBusy: own.status === 'BUSY' || own.status === 'ON_CHAT' || own.status === 'ON_CALL',
+        isAvailable: own.isAvailable,
+        canAcceptChat: own.canAcceptChat,
+        canAcceptCall: own.canAcceptCall,
+        connectedDeviceCount: own.connectedDeviceCount
+      };
+    }
+
     return {
       astrologerId: astro.astrologer_id,
       onboardingStatus: astro.onboarding_status,
@@ -1055,19 +1073,24 @@ export class AstrologerService {
       );
     }
 
-    const updated = await prisma.astrologers.update({
-      where: { astrologer_id: astro.astrologer_id },
-      data: {
-        is_online: dto.isOnline,
-        is_busy: dto.isBusy !== undefined ? dto.isBusy : astro.is_busy,
-        updated_on: new Date()
-      }
-    });
+    // Security rule: frontend cannot directly assign BUSY/ON_CHAT/ON_CALL
+    if (dto.isBusy !== undefined) {
+      throw new ForbiddenError(
+        'Busy status is controlled exclusively by backend consultation lifecycle events',
+        'BUSY_STATUS_READ_ONLY'
+      );
+    }
+
+    const result = dto.isOnline
+      ? await presenceService.goOnline(userId, {})
+      : await presenceService.goOffline(userId, { allDevices: true });
 
     return {
-      astrologerId: updated.astrologer_id,
-      isOnline: updated.is_online,
-      isBusy: updated.is_busy
+      astrologerId: astro.astrologer_id,
+      status: result.status,
+      isOnline: result.status !== 'OFFLINE',
+      isBusy: result.status === 'BUSY' || result.status === 'ON_CHAT' || result.status === 'ON_CALL',
+      isAvailable: result.isAvailable
     };
   }
 
@@ -1108,14 +1131,19 @@ export class AstrologerService {
 
   // 9. PUBLIC DISCOVERY (Customers)
 
-  private formatAstrologerCard(astro: any) {
+  private formatAstrologerCard(astro: any, livePresence?: PublicAstrologerPresence) {
     const isOnline = Boolean(astro.is_online);
     const isBusy = Boolean(astro.is_busy);
-    let status: 'ONLINE' | 'BUSY' | 'OFFLINE' = 'OFFLINE';
-    if (isOnline) {
+    let status: string = 'OFFLINE';
+    if (livePresence) {
+      status = livePresence.status;
+    } else if (isOnline) {
       status = isBusy ? 'BUSY' : 'ONLINE';
     }
-    const isAvailable = isOnline && !isBusy;
+    const isAvailable = livePresence ? livePresence.isAvailable : isOnline && !isBusy;
+    const canAcceptChat = livePresence ? livePresence.canAcceptChat : isAvailable;
+    const canAcceptCall = livePresence ? livePresence.canAcceptCall : isAvailable;
+    const lastSeenAt = livePresence ? livePresence.lastSeenAt : null;
 
     const specializations = (astro.astrologer_specializations || []).map((item: any) => {
       const s = item.specializations || item;
@@ -1212,9 +1240,18 @@ export class AstrologerService {
       availability: {
         status,
         is_available: isAvailable,
+        can_accept_chat: canAcceptChat,
+        can_accept_call: canAcceptCall,
+        last_seen_at: lastSeenAt,
         waiting_list_count: astro.waiting_list_count !== null && astro.waiting_list_count !== undefined ? Number(astro.waiting_list_count) : null,
         next_available_at: null
       },
+      status,
+      isAvailable,
+      canAcceptChat,
+      canAcceptCall,
+      chatPrice,
+      callPrice,
       profile_badges: profileBadges,
       astrology_tradition: astro.astrology_tradition ?? null,
       city: astro.city ?? null,
@@ -1319,8 +1356,10 @@ export class AstrologerService {
       })
     ]);
 
+    const presenceMap = await presenceService.getEffectivePresenceMap(list.map(a => a.astrologer_id));
+
     return {
-      astrologers: list.map(a => this.formatAstrologerCard(a)),
+      astrologers: list.map(a => this.formatAstrologerCard(a, presenceMap.get(a.astrologer_id.toString()))),
       pagination: {
         total,
         page,
@@ -1376,7 +1415,8 @@ export class AstrologerService {
       throw new NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
     }
 
-    return this.formatAstrologerCard(astro);
+    const presenceMap = await presenceService.getEffectivePresenceMap([astro.astrologer_id]);
+    return this.formatAstrologerCard(astro, presenceMap.get(astro.astrologer_id.toString()));
   }
 
   async getPublicAvailability(astrologerId: bigint) {
