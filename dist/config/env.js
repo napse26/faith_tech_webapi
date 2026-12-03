@@ -35,7 +35,7 @@ const envSchema = zod_1.z.object({
     JWT_ISSUER: zod_1.z.string().default('dharmadarshan-api'),
     JWT_AUDIENCE: zod_1.z.string().default('dharmadarshan-mobile'),
     JWT_ACCESS_SECRET: zod_1.z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
-    JWT_ACCESS_TOKEN_TTL: zod_1.z.string().default('15m'),
+    JWT_ACCESS_TOKEN_TTL: zod_1.z.string().default('24h'),
     REFRESH_TOKEN_TTL_DAYS: zod_1.z.string().transform(Number).default('30'),
     OTP_LENGTH: zod_1.z.string().optional().transform((v) => (v ? Number(v) : 4)).default('4'),
     OTP_TTL_SECONDS: zod_1.z

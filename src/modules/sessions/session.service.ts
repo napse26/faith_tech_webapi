@@ -32,6 +32,21 @@ export interface SessionDto {
 
 export class SessionService {
   /**
+   * Parses JWT_ACCESS_TOKEN_TTL (e.g., '24h', '15m', '7d', '86400') into seconds.
+   */
+  public getAccessTokenTtlSeconds(): number {
+    const raw = (env.JWT_ACCESS_TOKEN_TTL || '24h').trim().toLowerCase();
+    const match = /^(\d+)(s|m|h|d)?$/.exec(raw);
+    if (!match) return 86400;
+    const value = Number(match[1]);
+    const unit = match[2] || 's';
+    if (unit === 'd') return value * 86400;
+    if (unit === 'h') return value * 3600;
+    if (unit === 'm') return value * 60;
+    return value;
+  }
+
+  /**
    * Generates a stateless JWT access token.
    */
   public generateAccessToken(userId: bigint | string | number, sessionId: string): string {
@@ -116,7 +131,7 @@ export class SessionService {
     return {
       accessToken,
       refreshToken: rawRefreshToken,
-      expiresIn: 900, // 15 minutes in seconds
+      expiresIn: this.getAccessTokenTtlSeconds(),
       tokenType: 'Bearer'
     };
   }
@@ -189,7 +204,7 @@ export class SessionService {
       return {
         accessToken: newAccessToken,
         refreshToken: newRawRefreshToken,
-        expiresIn: 900,
+        expiresIn: this.getAccessTokenTtlSeconds(),
         tokenType: 'Bearer'
       };
     });

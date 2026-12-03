@@ -137,7 +137,7 @@ class AuthService {
                 accessToken: tokens.accessToken,
                 refreshToken: tokens.refreshToken,
                 tokenType: 'Bearer',
-                expiresIn: 900,
+                expiresIn: tokens.expiresIn,
                 user: userSummary
             };
         });

@@ -14,6 +14,24 @@ const app_error_1 = require("../../common/errors/app-error");
 const audit_service_1 = require("../audit/audit.service");
 class SessionService {
     /**
+     * Parses JWT_ACCESS_TOKEN_TTL (e.g., '24h', '15m', '7d', '86400') into seconds.
+     */
+    getAccessTokenTtlSeconds() {
+        const raw = (env_1.env.JWT_ACCESS_TOKEN_TTL || '24h').trim().toLowerCase();
+        const match = /^(\d+)(s|m|h|d)?$/.exec(raw);
+        if (!match)
+            return 86400;
+        const value = Number(match[1]);
+        const unit = match[2] || 's';
+        if (unit === 'd')
+            return value * 86400;
+        if (unit === 'h')
+            return value * 3600;
+        if (unit === 'm')
+            return value * 60;
+        return value;
+    }
+    /**
      * Generates a stateless JWT access token.
      */
     generateAccessToken(userId, sessionId) {
@@ -74,7 +92,7 @@ class SessionService {
         return {
             accessToken,
             refreshToken: rawRefreshToken,
-            expiresIn: 900, // 15 minutes in seconds
+            expiresIn: this.getAccessTokenTtlSeconds(),
             tokenType: 'Bearer'
         };
     }
@@ -126,7 +144,7 @@ class SessionService {
             return {
                 accessToken: newAccessToken,
                 refreshToken: newRawRefreshToken,
-                expiresIn: 900,
+                expiresIn: this.getAccessTokenTtlSeconds(),
                 tokenType: 'Bearer'
             };
         });

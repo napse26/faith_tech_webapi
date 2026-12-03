@@ -32,7 +32,7 @@ const envSchema = z.object({
   JWT_ISSUER: z.string().default('dharmadarshan-api'),
   JWT_AUDIENCE: z.string().default('dharmadarshan-mobile'),
   JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
-  JWT_ACCESS_TOKEN_TTL: z.string().default('15m'),
+  JWT_ACCESS_TOKEN_TTL: z.string().default('24h'),
   REFRESH_TOKEN_TTL_DAYS: z.string().transform(Number).default('30'),
 
   OTP_LENGTH: z.string().optional().transform((v) => (v ? Number(v) : 4)).default('4'),
