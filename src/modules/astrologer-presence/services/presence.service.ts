@@ -693,7 +693,6 @@ export class PresenceService {
 
       return {
         astrologer_id: Number(astro.astrologer_id),
-        astrologerId: Number(astro.astrologer_id),
         display_name: astro.display_name,
         gender: astro.gender ?? null,
         experience_years: Number(astro.experience_years ?? 0),
@@ -706,14 +705,10 @@ export class PresenceService {
         total_consultations: astro.total_consultations !== null ? Number(astro.total_consultations) : null,
         is_verified: Boolean(astro.is_verified),
         is_featured: Boolean(astro.is_featured),
-        chatPrice,
-        callPrice,
-        videoPrice,
+        chat_price: chatPrice,
+        call_price: callPrice,
+        video_price: videoPrice,
         services: approvedServices,
-        status: effectiveStatus,
-        isAvailable: flags.isAvailable,
-        canAcceptChat: flags.canAcceptChat,
-        canAcceptCall: flags.canAcceptCall,
         availability: {
           status: effectiveStatus,
           is_available: flags.isAvailable,
@@ -739,8 +734,7 @@ export class PresenceService {
         total,
         page,
         limit,
-        total_pages: Math.ceil(total / limit),
-        totalPages: Math.ceil(total / limit)
+        total_pages: Math.ceil(total / limit)
       }
     };
   }

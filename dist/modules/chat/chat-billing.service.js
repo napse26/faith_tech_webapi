@@ -75,8 +75,8 @@ class ChatBillingService {
         const rate = Number(session.rate_per_minute);
         // Check customer wallet balance first
         const walletBalance = await wallet_service_1.walletService.getBalance(session.customer_user_id);
-        if (walletBalance.balance < rate) {
-            logger_1.logger.warn({ sessionId, balance: walletBalance.balance, rate }, 'Insufficient balance for next minute, ending chat');
+        if (walletBalance.available_balance < rate) {
+            logger_1.logger.warn({ sessionId, available_balance: walletBalance.available_balance, rate }, 'Insufficient balance for next minute, ending chat');
             await this.settleSession(sessionId, 'INSUFFICIENT_FUNDS');
             return { active: false, ended: true, reason: 'INSUFFICIENT_FUNDS' };
         }

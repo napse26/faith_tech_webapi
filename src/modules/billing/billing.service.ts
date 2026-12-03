@@ -131,9 +131,7 @@ export class ConsultationBillingService {
 
     return {
       session_id: session.session_id,
-      billing_session_id: session.session_id,
       status: session.status,
-      billing_state: session.status,
       rate_per_minute: Number(session.rate_per_minute),
       pricing_snapshot: pricingSnapshot,
       hold_reference: session.hold_reference,
@@ -169,9 +167,7 @@ export class ConsultationBillingService {
 
     return {
       session_id: updated.session_id,
-      billing_session_id: updated.session_id,
       status: updated.status,
-      billing_state: updated.status,
       billing_paused_at: updated.billing_paused_at
     };
   }
@@ -207,9 +203,7 @@ export class ConsultationBillingService {
 
     return {
       session_id: updated.session_id,
-      billing_session_id: updated.session_id,
       status: updated.status,
-      billing_state: updated.status,
       total_paused_seconds: updated.total_paused_seconds
     };
   }
@@ -306,14 +300,11 @@ export class ConsultationBillingService {
 
     return {
       session_id: updated.session_id,
-      billing_session_id: updated.session_id,
       status: updated.status,
-      billing_state: updated.status,
       billable_seconds: updated.billable_seconds,
       billable_minutes: updated.billable_minutes,
       rate_per_minute: Number(updated.rate_per_minute),
       total_charge: Number(updated.total_charge),
-      total_amount: Number(updated.total_charge),
       astrologer_earning: Number(updated.astrologer_earning),
       platform_commission: Number(updated.platform_commission),
       ended_at: updated.ended_at
@@ -349,16 +340,12 @@ export class ConsultationBillingService {
 
     return {
       session_id: session.session_id,
-      billing_session_id: session.session_id,
       consultation_type: session.consultation_type,
       status: session.status,
-      billing_state: session.status,
       rate_per_minute: rate,
       billable_seconds: billableSeconds,
       billable_minutes: billableMinutes,
-      current_charge: currentCharge,
       total_charge: currentCharge,
-      total_amount: currentCharge,
       hold_reference: session.hold_reference,
       total_paused_seconds: pausedSeconds,
       billing_started_at: session.billing_started_at,

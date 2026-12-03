@@ -60,15 +60,14 @@ export interface WalletOverviewResponse {
 }
 
 export interface WalletBalanceResponse {
+  wallet_id: number;
+  user_id: number;
   currency: 'INR';
   total_balance: number;
   available_balance: number;
   held_balance: number;
-  balance: number; // backward compatibility
-  userId: number;
-  walletId: number;
   accounts: WalletAccountSummary;
-  updatedAt?: string;
+  updated_at?: string;
 }
 
 export interface WalletTransactionFilter {

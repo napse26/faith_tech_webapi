@@ -94,9 +94,9 @@ export class ChatService {
 
     // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
     const wallet = await walletService.getBalance(customerUserId);
-    if (wallet.balance < ratePerMinute) {
+    if (wallet.available_balance < ratePerMinute) {
       throw new BadRequestError(
-        `Insufficient wallet balance. You need at least ₹${ratePerMinute.toFixed(2)} for the first minute. Your balance is ₹${wallet.balance.toFixed(2)}.`,
+        `Insufficient wallet balance. You need at least ₹${ratePerMinute.toFixed(2)} for the first minute. Your balance is ₹${wallet.available_balance.toFixed(2)}.`,
         'INSUFFICIENT_BALANCE'
       );
     }
@@ -240,7 +240,7 @@ export class ChatService {
     // Re-verify customer balance before activation
     const rate = Number(session.rate_per_minute);
     const wallet = await walletService.getBalance(session.customer_user_id);
-    if (wallet.balance < rate) {
+    if (wallet.available_balance < rate) {
       await prisma.chat_sessions.update({
         where: { chat_session_id: sessionId },
         data: { status: 'FAILED', end_reason: 'INSUFFICIENT_FUNDS' }

@@ -87,13 +87,11 @@ export class PaymentController {
           createSuccessResponse(
             {
               payment_transaction_id: Number(txn.payment_transaction_id),
-              transaction_id: Number(txn.payment_transaction_id),
               user_id: Number(txn.user_id),
               gateway_order_id: txn.gateway_order_id,
               gateway_payment_id: txn.gateway_payment_id,
               amount: Number(txn.amount),
               payment_status: txn.payment_status,
-              status: txn.payment_status,
               payment_method: txn.payment_method,
               created_at: txn.created_on
             },
@@ -115,13 +113,11 @@ export class PaymentController {
           createSuccessResponse(
             {
               payment_transaction_id: Number(walletTxn.wallet_transaction_id),
-              transaction_id: Number(walletTxn.wallet_transaction_id),
               user_id: Number(walletTxn.wallets?.user_id ?? 0),
               gateway_order_id: walletTxn.reference_id,
               gateway_payment_id: walletTxn.reference_no,
               amount: Number(walletTxn.amount),
               payment_status: walletTxn.status || 'SUCCESS',
-              status: walletTxn.status || 'SUCCESS',
               payment_method: 'ONLINE',
               created_at: walletTxn.created_on
             },

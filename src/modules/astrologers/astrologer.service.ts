@@ -1227,19 +1227,14 @@ export class AstrologerService {
       return {
         service_code: legacyCode,
         service_name: p?.serviceName || defaultName,
-        serviceType: canonicalType,
-        original_price: isOfferActive ? basePrice : null,
-        current_price: displayPrice,
-        discount_percentage: isOfferActive ? discountPercentage : null,
-        basePrice,
-        offerPrice,
-        discountAmount,
-        discountPercentage,
-        isOfferActive,
-        displayPrice,
+        base_price: basePrice,
+        offer_price: offerPrice,
+        display_price: displayPrice,
+        discount_amount: discountAmount,
+        discount_percentage: isOfferActive ? discountPercentage : 0,
+        is_offer_active: isOfferActive,
         currency,
         pricing_unit: pricingUnit,
-        pricingUnit,
         is_enabled: p ? p.isActive : true,
         is_available: isAvailable,
         can_join_waitlist: false
@@ -1255,8 +1250,6 @@ export class AstrologerService {
       .map((p) => buildServiceItem(p.serviceType, p.serviceCode, p.serviceName, p.basePrice));
 
     const services = [chatService, callService, videoService, ...extraServices];
-    const chatPrice = chatService.displayPrice;
-    const callPrice = callService.displayPrice;
 
     return {
       astrologer_id: Number(astro.astrologer_id),
@@ -1283,12 +1276,8 @@ export class AstrologerService {
         waiting_list_count: astro.waiting_list_count !== null && astro.waiting_list_count !== undefined ? Number(astro.waiting_list_count) : null,
         next_available_at: null
       },
-      status,
-      isAvailable,
-      canAcceptChat,
-      canAcceptCall,
-      chatPrice,
-      callPrice,
+      chat_price: chatService.display_price,
+      call_price: callService.display_price,
       profile_badges: profileBadges,
       astrology_tradition: astro.astrology_tradition ?? null,
       city: astro.city ?? null,
@@ -1427,8 +1416,7 @@ export class AstrologerService {
           total,
           page,
           limit,
-          total_pages: Math.ceil(total / limit),
-          totalPages: Math.ceil(total / limit)
+          total_pages: Math.ceil(total / limit)
         }
       };
     });

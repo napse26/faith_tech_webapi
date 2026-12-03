@@ -191,15 +191,14 @@ export interface WalletOverview {
 }
 
 export interface WalletBalance {
+  wallet_id: number;
+  user_id: number;
   currency: CurrencyCode;
   total_balance: number;
   available_balance: number;
   held_balance: number;
-  balance: number; // alias of available_balance
-  userId: number;
-  walletId: number;
   accounts: WalletAccountBreakdown;
-  updatedAt?: string;
+  updated_at?: string;
 }
 
 export interface WalletAccountItem {
@@ -238,18 +237,14 @@ export interface CreatePaymentOrderRequest {
 }
 
 export interface CreatePaymentOrderResponse {
-  orderId: string;
   order_id: string;
-  gatewayOrderId: string;
   gateway_order_id: string;
   amount: number;
-  bonusAmount: number;
   bonus_amount: number;
   currency: CurrencyCode;
-  paymentGateway: PaymentGateway;
   payment_gateway: PaymentGateway;
-  userId: number;
-  merchantName: string;
+  user_id: number;
+  merchant_name: string;
   notes: {
     purpose: string;
     userId: number;
@@ -266,19 +261,12 @@ export interface VerifyPaymentRequest {
 }
 
 export interface VerifyPaymentResponse {
-  orderId: string;
   order_id: string;
-  paymentId: string;
   payment_id: string;
-  transactionId: number;
   transaction_id: number;
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
   amount: number;
-  bonusAmount: number;
   bonus_amount: number;
-  balanceAfter: number;
-  new_balance: number;
+  balance_after: number;
   status: 'SUCCESS';
   message: string;
 }
@@ -507,19 +495,18 @@ export interface RefundSocketPayload {
 - **Response `data`:**
   ```json
   {
+    "wallet_id": 12,
+    "user_id": 41,
     "currency": "INR",
     "total_balance": 620.0,
     "available_balance": 520.0,
     "held_balance": 100.0,
-    "balance": 520.0,
-    "userId": 41,
-    "walletId": 12,
     "accounts": {
       "real": 500.0,
       "promotional": 70.0,
       "refund": 50.0
     },
-    "updatedAt": "2026-12-03T10:15:00.000Z"
+    "updated_at": "2026-12-03T10:15:00.000Z"
   }
   ```
 
@@ -628,18 +615,14 @@ sequenceDiagram
 - **Response `data` (`201 Created`):**
   ```json
   {
-    "orderId": "ORDER_1796152000123_A1B2C3",
     "order_id": "ORDER_1796152000123_A1B2C3",
-    "gatewayOrderId": "gw_ORDER_1796152000123_A1B2C3",
     "gateway_order_id": "gw_ORDER_1796152000123_A1B2C3",
     "amount": 500,
-    "bonusAmount": 50,
     "bonus_amount": 50,
     "currency": "INR",
-    "paymentGateway": "RAZORPAY",
     "payment_gateway": "RAZORPAY",
-    "userId": 41,
-    "merchantName": "DharmaDarshan Astrology",
+    "user_id": 41,
+    "merchant_name": "DharmaDarshan Astrology",
     "notes": {
       "purpose": "Wallet Recharge",
       "userId": 41,
@@ -664,19 +647,12 @@ sequenceDiagram
 - **Response `data` (`200 OK`):**
   ```json
   {
-    "orderId": "ORDER_1796152000123_A1B2C3",
     "order_id": "ORDER_1796152000123_A1B2C3",
-    "paymentId": "pay_P9xAbCdEf12345",
     "payment_id": "pay_P9xAbCdEf12345",
-    "transactionId": 1042,
     "transaction_id": 1042,
-    "razorpay_order_id": "ORDER_1796152000123_A1B2C3",
-    "razorpay_payment_id": "pay_P9xAbCdEf12345",
     "amount": 500,
-    "bonusAmount": 50,
     "bonus_amount": 50,
-    "balanceAfter": 1070,
-    "new_balance": 1070,
+    "balance_after": 1070,
     "status": "SUCCESS",
     "message": "Wallet recharge successful"
   }
@@ -710,13 +686,11 @@ sequenceDiagram
   ```json
   {
     "payment_transaction_id": 1042,
-    "transaction_id": 1042,
     "user_id": 41,
     "gateway_order_id": "ORDER_1796152000123_A1B2C3",
     "gateway_payment_id": "pay_P9xAbCdEf12345",
     "amount": 500,
     "payment_status": "SUCCESS",
-    "status": "SUCCESS",
     "payment_method": "ONLINE",
     "created_at": "2026-12-03T10:01:12.000Z"
   }
@@ -866,7 +840,6 @@ sequenceDiagram
         }
       }
     ],
-    "transactions": [],
     "pagination": {
       "total": 8,
       "page": 1,
@@ -913,9 +886,7 @@ The Consultation Billing APIs tie together **Authoritative Astrologer Service Pr
   ```json
   {
     "session_id": "sess_99",
-    "billing_session_id": "sess_99",
     "status": "ACTIVE",
-    "billing_state": "ACTIVE",
     "rate_per_minute": 20.0,
     "pricing_snapshot": {
       "serviceType": "CHAT",
@@ -1022,7 +993,6 @@ Used when a customer cancels a Pooja / Service booking and selects whether to re
     "paidAmount": 1500,
     "cancellationFee": 0,
     "eligibleRefundAmount": 1500,
-    "refundAmount": 1500,
     "processedAmount": 1500,
     "remainingAmount": 0,
     "refundStatus": "SUCCESS",

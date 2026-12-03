@@ -187,9 +187,6 @@ class PoojaService {
                     else if (p.is_scheduled) {
                         timing = 'Upcoming Daily & Muhurat Slots';
                     }
-                    const shortBenefits = (p.benefits && p.benefits.length >= 2)
-                        ? [p.benefits[0], p.benefits[1]]
-                        : (p.benefits || []);
                     return {
                         poojaId: p.pooja_id,
                         title: p.title,
@@ -204,9 +201,7 @@ class PoojaService {
                         location: p.temple_location || p.temple_name || 'Sanatan Sacred Kshetra',
                         templeName: p.temple_name,
                         timing,
-                        shortBenefits,
                         benefits: p.benefits || [],
-                        price: startingPrice,
                         startingPrice,
                         participateNowLink: `/api/v1/poojas/${p.slug}`,
                         isFeatured: p.is_featured ?? false,
@@ -406,12 +401,6 @@ class PoojaService {
                 deliveryMode: pkg.delivery_mode
             };
         });
-        const packagesByTier = {
-            individual: formattedPackages.find(p => p.packageCode === 'INDIVIDUAL') || null,
-            partner: formattedPackages.find(p => p.packageCode === 'PARTNER') || null,
-            family: formattedPackages.find(p => p.packageCode === 'FAMILY') || null,
-            joint_family_bhog: formattedPackages.find(p => p.packageCode === 'JOINT_FAMILY_BHOG') || null
-        };
         return {
             poojaId: pooja.pooja_id,
             title: pooja.title,
@@ -465,7 +454,6 @@ class PoojaService {
             significance: pooja.significance,
             poojaProcess,
             packages: formattedPackages,
-            packagesByTier,
             addons: pooja.pooja_addons.map(a => ({
                 addonId: a.addon_id,
                 title: a.title,

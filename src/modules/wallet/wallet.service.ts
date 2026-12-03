@@ -157,19 +157,18 @@ export class WalletService {
       const updatedAt = wallet.updated_at ? wallet.updated_at.toISOString() : undefined;
 
       return {
+        wallet_id: Number(wallet.wallet_id),
+        user_id: Number(wallet.user_id),
         currency: 'INR',
         total_balance: totalBalance,
         available_balance: availableBalance,
         held_balance: heldBalance,
-        balance: availableBalance, // backward compatibility
-        userId: Number(wallet.user_id),
-        walletId: Number(wallet.wallet_id),
         accounts: {
           real: realBalance,
           promotional: promoBalance,
           refund: refundBalance
         },
-        updatedAt
+        updated_at: updatedAt
       };
     });
   }
@@ -1125,18 +1124,14 @@ export class WalletService {
     });
 
     return {
-      orderId: paymentOrder.order_id,
       order_id: paymentOrder.order_id,
-      gatewayOrderId: paymentOrder.gateway_order_id,
       gateway_order_id: paymentOrder.gateway_order_id,
       amount: Number(paymentOrder.amount),
-      bonusAmount: Number(paymentOrder.bonus_amount),
       bonus_amount: Number(paymentOrder.bonus_amount),
       currency: paymentOrder.currency,
-      paymentGateway: paymentOrder.payment_gateway,
       payment_gateway: paymentOrder.payment_gateway,
-      userId: Number(userId),
-      merchantName: 'DharmaDarshan Astrology',
+      user_id: Number(userId),
+      merchant_name: 'DharmaDarshan Astrology',
       notes: paymentOrder.notes
     };
   }
@@ -1205,19 +1200,12 @@ export class WalletService {
     const finalBalance = creditResult.balanceAfter + bonusAmount;
 
     return {
-      orderId,
       order_id: orderId,
-      paymentId,
       payment_id: paymentId,
-      transactionId: creditResult.transactionId,
       transaction_id: creditResult.transactionId,
-      razorpay_order_id: orderId,
-      razorpay_payment_id: paymentId,
       amount: creditResult.amount,
-      bonusAmount,
       bonus_amount: bonusAmount,
-      balanceAfter: finalBalance,
-      new_balance: finalBalance,
+      balance_after: finalBalance,
       status: 'SUCCESS',
       message: 'Wallet recharge successful'
     };
@@ -1299,7 +1287,6 @@ export class WalletService {
       wallet_id: Number(wallet.wallet_id),
       current_balance: Number(wallet.balance ?? 0),
       chat_transactions: mapped,
-      transactions: mapped,
       pagination: {
         total,
         page,
@@ -1346,9 +1333,6 @@ export class WalletService {
 
     return {
       refund_request_id: request.refund_request_id,
-      refundRequestId: request.refund_request_id,
-      refund_id: request.refund_request_id,
-      refundId: request.refund_request_id,
       amount: Number(request.amount),
       reason: request.reason,
       status: request.status,

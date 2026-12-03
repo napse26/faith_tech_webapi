@@ -416,7 +416,6 @@ export class RefundService {
         paidAmount: txResult.calculation.paidAmount,
         cancellationFee: txResult.calculation.cancellationFee,
         eligibleRefundAmount: Number(reqRow.eligible_refund_amount),
-        refundAmount: Number(reqRow.eligible_refund_amount),
         refundStatus: 'PENDING',
         refund: this.formatRefundSummary(reqRow),
         message:
@@ -440,7 +439,6 @@ export class RefundService {
       paidAmount: txResult.calculation.paidAmount,
       cancellationFee: txResult.calculation.cancellationFee,
       eligibleRefundAmount: Number(updatedRefund.eligible_refund_amount),
-      refundAmount: Number(updatedRefund.eligible_refund_amount),
       processedAmount: Number(updatedRefund.processed_amount),
       remainingAmount: Number(updatedRefund.remaining_amount),
       refundStatus: updatedRefund.status,
