@@ -12,6 +12,7 @@ import {
 import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
+import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
 
 export class ChatService {
   /**
@@ -83,11 +84,15 @@ export class ChatService {
       );
     }
 
-    // 3. Snapshot rate and commission
-    const ratePerMinute = Number(astrologer.chat_rate && Number(astrologer.chat_rate) > 0 ? astrologer.chat_rate : 20);
+    // 3. Authoritatively resolve approved active pricing & lock immutable snapshot (NEVER trust frontend price)
+    const pricingSnapshot = await astrologerPricingService.resolveActiveRateForConsultation(
+      astrologerId,
+      'CHAT'
+    );
+    const ratePerMinute = pricingSnapshot.chargedPrice;
     const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
 
-    // 4. Verify wallet has at least 1 minute of funds
+    // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
     const wallet = await walletService.getBalance(customerUserId);
     if (wallet.balance < ratePerMinute) {
       throw new BadRequestError(
@@ -96,7 +101,7 @@ export class ChatService {
       );
     }
 
-    // 5. Create PENDING session with 30s timeout
+    // 5. Create PENDING session with locked pricing snapshot & 30s timeout
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 30000); // 30 seconds expiry
 
@@ -107,7 +112,11 @@ export class ChatService {
         status: 'PENDING',
         billing_status: 'NOT_STARTED',
         rate_per_minute: ratePerMinute,
-        currency: 'INR',
+        base_rate_per_minute: pricingSnapshot.basePrice,
+        offer_rate_per_minute: pricingSnapshot.offerPrice,
+        pricing_request_id: pricingSnapshot.pricingRequestId,
+        pricing_snapshot: pricingSnapshot as any,
+        currency: pricingSnapshot.currency || 'INR',
         commission_percentage: commissionPercent,
         requested_at: now,
         expires_at: expiresAt,
@@ -153,6 +162,7 @@ export class ChatService {
       chat_session_id: session.chat_session_id,
       status: session.status,
       rate_per_minute: ratePerMinute,
+      pricing_snapshot: pricingSnapshot,
       currency: session.currency,
       expires_at: session.expires_at,
       timeout_seconds: 30,

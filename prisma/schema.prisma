@@ -295,6 +295,9 @@ model astrologers {
   astrologer_presence                  astrologer_presence?
   astrologer_device_sessions           astrologer_device_sessions[]
   astrologer_presence_logs             astrologer_presence_logs[]
+  astrologer_service_pricing           astrologer_service_pricing[]
+  astrologer_pricing_requests          astrologer_pricing_requests[]
+  astrologer_pricing_history           astrologer_pricing_history[]
 
   @@index([onboarding_status], map: "idx_astrologers_onboarding_status")
   @@index([is_online, is_verified, onboarding_status], map: "idx_astrologers_online_verified")
@@ -804,12 +807,19 @@ model service_checklist_master {
 model service_master {
   service_master_id                    Int                                    @id @default(autoincrement())
   service_name                         String                                 @db.VarChar(100)
+  service_code                         String?                                @db.VarChar(50)
+  pricing_unit                         String?                                @default("PER_MINUTE") @db.VarChar(30)
+  min_allowed_price                    Decimal?                               @default(5) @db.Decimal(10, 2)
+  max_discount_percentage              Decimal?                               @default(80) @db.Decimal(5, 2)
   status                               Int?                                   @default(1) @db.SmallInt
   created_by                           BigInt?
   created_on                           DateTime?                              @default(now()) @db.Timestamptz(6)
   astrologer_service_request_checklist astrologer_service_request_checklist[]
   astrologer_service_request_master    astrologer_service_request_master[]
   astrologer_services                  astrologer_services[]
+  astrologer_service_pricing           astrologer_service_pricing[]
+  astrologer_pricing_requests          astrologer_pricing_requests[]
+  astrologer_pricing_history           astrologer_pricing_history[]
   users                                users?                                 @relation(fields: [created_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
   services_checklist_mapping_master    services_checklist_mapping_master[]
 }
@@ -1089,6 +1099,9 @@ model users {
   wallet_refund_requests                               wallet_refund_requests[]
   payment_orders                                       payment_orders[]
   consultation_billing_sessions                        consultation_billing_sessions[]
+  pricing_requests_made                                astrologer_pricing_requests[]       @relation("pricing_request_maker")
+  pricing_requests_checked                             astrologer_pricing_requests[]       @relation("pricing_request_checker")
+  pricing_history_changes                              astrologer_pricing_history[]
 }
 
 model wallet_transactions {
@@ -1160,6 +1173,10 @@ model chat_sessions {
   status                String                 @default("PENDING") @db.VarChar(20)
   billing_status        String                 @default("NOT_STARTED") @db.VarChar(20)
   rate_per_minute       Decimal                @db.Decimal(10, 2)
+  base_rate_per_minute  Decimal?               @db.Decimal(10, 2)
+  offer_rate_per_minute Decimal?               @db.Decimal(10, 2)
+  pricing_request_id    String?                @db.Uuid
+  pricing_snapshot      Json?
   currency              String                 @default("INR") @db.VarChar(3)
   commission_percentage Decimal?               @default(0) @db.Decimal(5, 2)
   requested_at          DateTime               @default(now()) @db.Timestamptz(6)
@@ -1440,6 +1457,10 @@ model consultation_billing_sessions {
   customer_user_id             BigInt
   astrologer_id                BigInt
   rate_per_minute              Decimal                        @db.Decimal(10, 2)
+  base_rate_per_minute         Decimal?                       @db.Decimal(10, 2)
+  offer_rate_per_minute        Decimal?                       @db.Decimal(10, 2)
+  pricing_request_id           String?                        @db.Uuid
+  pricing_snapshot             Json?
   hold_reference               String?                        @db.VarChar(100)
   status                       String?                        @default("ACTIVE") @db.VarChar(30)
   billing_started_at           DateTime?                      @db.Timestamptz(6)
@@ -1547,4 +1568,103 @@ model astrologer_presence_logs {
   @@index([new_status], map: "idx_astro_pres_log_status")
   @@index([created_at(sort: Desc)], map: "idx_astro_pres_log_created_at")
   @@index([astrologer_id, created_at(sort: Desc)], map: "idx_astro_pres_log_astro_time")
+}
+
+enum PricingApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  SUPERSEDED
+  EXPIRED
+}
+
+model astrologer_service_pricing {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id       BigInt
+  service_master_id   Int?
+  service_type        String                @db.VarChar(50)
+  base_price          Decimal               @db.Decimal(10, 2)
+  offer_price         Decimal?              @db.Decimal(10, 2)
+  discount_amount     Decimal               @default(0) @db.Decimal(10, 2)
+  discount_percentage Decimal               @default(0) @db.Decimal(5, 2)
+  currency            String                @default("INR") @db.VarChar(3)
+  pricing_unit        String                @default("PER_MINUTE") @db.VarChar(30)
+  approval_status     PricingApprovalStatus @default(APPROVED)
+  is_active           Boolean               @default(true)
+  effective_from      DateTime?             @db.Timestamptz(6)
+  effective_until     DateTime?             @db.Timestamptz(6)
+  active_request_id   String?               @db.Uuid
+  created_at          DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime              @default(now()) @db.Timestamptz(6)
+  astrologers         astrologers           @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+  service_master      service_master?       @relation(fields: [service_master_id], references: [service_master_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([astrologer_id, service_type], map: "uq_astrologer_service_pricing")
+  @@index([astrologer_id], map: "idx_asp_astrologer")
+  @@index([service_type], map: "idx_asp_service_type")
+}
+
+model astrologer_pricing_requests {
+  id                   String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id        BigInt
+  service_master_id    Int?
+  service_type         String                       @db.VarChar(50)
+  current_base_price   Decimal                      @db.Decimal(10, 2)
+  current_offer_price  Decimal?                     @db.Decimal(10, 2)
+  proposed_offer_price Decimal                      @db.Decimal(10, 2)
+  discount_amount      Decimal                      @default(0) @db.Decimal(10, 2)
+  discount_percentage  Decimal                      @default(0) @db.Decimal(5, 2)
+  currency             String                       @default("INR") @db.VarChar(3)
+  reason               String?                      @db.VarChar(500)
+  status               PricingApprovalStatus        @default(PENDING)
+  maker_user_id        BigInt
+  checker_user_id      BigInt?
+  submitted_at         DateTime                     @default(now()) @db.Timestamptz(6)
+  approved_at          DateTime?                    @db.Timestamptz(6)
+  rejected_at          DateTime?                    @db.Timestamptz(6)
+  cancelled_at         DateTime?                    @db.Timestamptz(6)
+  effective_from       DateTime?                    @db.Timestamptz(6)
+  effective_until      DateTime?                    @db.Timestamptz(6)
+  admin_remarks        String?                      @db.VarChar(500)
+  rejection_reason     String?                      @db.VarChar(500)
+  created_at           DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime                     @default(now()) @db.Timestamptz(6)
+  astrologers          astrologers                  @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+  service_master       service_master?              @relation(fields: [service_master_id], references: [service_master_id], onDelete: SetNull, onUpdate: NoAction)
+  maker                users                        @relation("pricing_request_maker", fields: [maker_user_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+  checker              users?                       @relation("pricing_request_checker", fields: [checker_user_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+  pricing_history      astrologer_pricing_history[]
+
+  @@index([astrologer_id], map: "idx_apr_astrologer")
+  @@index([status], map: "idx_apr_status")
+  @@index([service_type], map: "idx_apr_service_type")
+  @@index([submitted_at(sort: Desc)], map: "idx_apr_submitted_at")
+}
+
+model astrologer_pricing_history {
+  id                 String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id      BigInt
+  service_master_id  Int?
+  service_type       String                       @db.VarChar(50)
+  old_base_price     Decimal?                     @db.Decimal(10, 2)
+  new_base_price     Decimal?                     @db.Decimal(10, 2)
+  old_offer_price    Decimal?                     @db.Decimal(10, 2)
+  new_offer_price    Decimal?                     @db.Decimal(10, 2)
+  request_id         String?                      @db.Uuid
+  changed_by_user_id BigInt
+  action             String                       @db.VarChar(50)
+  remarks            String?                      @db.VarChar(500)
+  metadata           Json?
+  created_at         DateTime                     @default(now()) @db.Timestamptz(6)
+  astrologers        astrologers                  @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+  service_master     service_master?              @relation(fields: [service_master_id], references: [service_master_id], onDelete: SetNull, onUpdate: NoAction)
+  request            astrologer_pricing_requests? @relation(fields: [request_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  changed_by         users                        @relation(fields: [changed_by_user_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([astrologer_id], map: "idx_aph_astrologer")
+  @@index([service_type], map: "idx_aph_service_type")
+  @@index([changed_by_user_id], map: "idx_aph_changed_by")
+  @@index([created_at(sort: Desc)], map: "idx_aph_created_at")
+  @@index([request_id], map: "idx_aph_request_id")
 }

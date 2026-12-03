@@ -3,6 +3,7 @@ import { walletService } from '../wallet/wallet.service';
 import { NotFoundError, BadRequestError, ConflictError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
+import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
 
 export class ConsultationBillingService {
   /**
@@ -34,20 +35,6 @@ export class ConsultationBillingService {
       throw new NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
     }
 
-    const rate = params.ratePerMinute || Number(astro.chat_rate || 20);
-    const reserveMinutes = params.reserveMinutes || 5;
-    const holdAmount = rate * reserveMinutes;
-
-    // Create hold reservation on customer wallet
-    const holdRef = `CONS_HOLD_${sessionId}_${Date.now()}`;
-    const holdResult = await walletService.createHold(params.customerUserId, {
-      amount: holdAmount,
-      consultationId: sessionId,
-      holdReference: holdRef,
-      reason: `Initial ${reserveMinutes}-min reservation for consultation`,
-      expiresInMinutes: 120
-    });
-
     const now = new Date();
     const consultType = (params.consultationType || 'CHAT').toUpperCase() as
       | 'CHAT'
@@ -55,6 +42,26 @@ export class ConsultationBillingService {
       | 'VOICE'
       | 'VIDEO'
       | 'OTHER';
+
+    // Authoritatively resolve approved active pricing (ALWAYS uses approved offer price when active; NEVER trusts frontend price)
+    const pricingSnapshot = await astrologerPricingService.resolveActiveRateForConsultation(
+      params.astrologerId,
+      consultType
+    );
+
+    const rate = pricingSnapshot.chargedPrice;
+    const reserveMinutes = params.reserveMinutes || 5;
+    const holdAmount = Number((rate * reserveMinutes).toFixed(2));
+
+    // Create hold reservation on customer wallet using authoritative approved rate
+    const holdRef = `CONS_HOLD_${sessionId}_${Date.now()}`;
+    const holdResult = await walletService.createHold(params.customerUserId, {
+      amount: holdAmount,
+      consultationId: sessionId,
+      holdReference: holdRef,
+      reason: `Initial ${reserveMinutes}-min reservation for ${consultType} consultation (${pricingSnapshot.pricingType})`,
+      expiresInMinutes: 120
+    });
 
     // Atomically lock astrologer row & create active billing session (prevents concurrent double-booking)
     let session;
@@ -72,6 +79,10 @@ export class ConsultationBillingService {
             customer_user_id: params.customerUserId,
             astrologer_id: params.astrologerId,
             rate_per_minute: rate,
+            base_rate_per_minute: pricingSnapshot.basePrice,
+            offer_rate_per_minute: pricingSnapshot.offerPrice,
+            pricing_request_id: pricingSnapshot.pricingRequestId,
+            pricing_snapshot: pricingSnapshot as any,
             hold_reference: holdRef,
             status: 'ACTIVE',
             billing_started_at: now
@@ -79,6 +90,11 @@ export class ConsultationBillingService {
           update: {
             status: 'ACTIVE',
             consultation_type: consultType,
+            rate_per_minute: rate,
+            base_rate_per_minute: pricingSnapshot.basePrice,
+            offer_rate_per_minute: pricingSnapshot.offerPrice,
+            pricing_request_id: pricingSnapshot.pricingRequestId,
+            pricing_snapshot: pricingSnapshot as any,
             billing_started_at: now,
             hold_reference: holdRef,
             updated_at: now
@@ -119,6 +135,7 @@ export class ConsultationBillingService {
       status: session.status,
       billing_state: session.status,
       rate_per_minute: Number(session.rate_per_minute),
+      pricing_snapshot: pricingSnapshot,
       hold_reference: session.hold_reference,
       reserved_amount: holdAmount,
       billing_started_at: session.billing_started_at

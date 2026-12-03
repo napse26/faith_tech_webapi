@@ -7,6 +7,7 @@ const wallet_service_1 = require("../wallet/wallet.service");
 const chat_billing_service_1 = require("./chat-billing.service");
 const socket_1 = require("../../realtime/socket");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
+const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
 class ChatService {
     /**
      * Helper: Resolves astrologer profile by user_id
@@ -66,15 +67,16 @@ class ChatService {
         if (existingActive) {
             throw new app_error_1.ConflictError('You already have a pending or active chat consultation. Please conclude it first.', 'CONCURRENT_SESSION_NOT_ALLOWED');
         }
-        // 3. Snapshot rate and commission
-        const ratePerMinute = Number(astrologer.chat_rate && Number(astrologer.chat_rate) > 0 ? astrologer.chat_rate : 20);
+        // 3. Authoritatively resolve approved active pricing & lock immutable snapshot (NEVER trust frontend price)
+        const pricingSnapshot = await pricing_service_1.astrologerPricingService.resolveActiveRateForConsultation(astrologerId, 'CHAT');
+        const ratePerMinute = pricingSnapshot.chargedPrice;
         const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
-        // 4. Verify wallet has at least 1 minute of funds
+        // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
         const wallet = await wallet_service_1.walletService.getBalance(customerUserId);
         if (wallet.balance < ratePerMinute) {
             throw new app_error_1.BadRequestError(`Insufficient wallet balance. You need at least ₹${ratePerMinute.toFixed(2)} for the first minute. Your balance is ₹${wallet.balance.toFixed(2)}.`, 'INSUFFICIENT_BALANCE');
         }
-        // 5. Create PENDING session with 30s timeout
+        // 5. Create PENDING session with locked pricing snapshot & 30s timeout
         const now = new Date();
         const expiresAt = new Date(now.getTime() + 30000); // 30 seconds expiry
         const session = await database_1.prisma.chat_sessions.create({
@@ -84,7 +86,11 @@ class ChatService {
                 status: 'PENDING',
                 billing_status: 'NOT_STARTED',
                 rate_per_minute: ratePerMinute,
-                currency: 'INR',
+                base_rate_per_minute: pricingSnapshot.basePrice,
+                offer_rate_per_minute: pricingSnapshot.offerPrice,
+                pricing_request_id: pricingSnapshot.pricingRequestId,
+                pricing_snapshot: pricingSnapshot,
+                currency: pricingSnapshot.currency || 'INR',
                 commission_percentage: commissionPercent,
                 requested_at: now,
                 expires_at: expiresAt,
@@ -127,6 +133,7 @@ class ChatService {
             chat_session_id: session.chat_session_id,
             status: session.status,
             rate_per_minute: ratePerMinute,
+            pricing_snapshot: pricingSnapshot,
             currency: session.currency,
             expires_at: session.expires_at,
             timeout_seconds: 30,

@@ -9,6 +9,7 @@ const presence_calculator_service_1 = require("./presence-calculator.service");
 const redis_presence_service_1 = require("./redis-presence.service");
 const heartbeat_service_1 = require("./heartbeat.service");
 const presence_events_1 = require("../sockets/presence.events");
+const pricing_service_1 = require("../../astrologer-pricing/services/pricing.service");
 class PresenceService {
     /**
      * Resolves and validates an active, approved astrologer from JWT userId.
@@ -492,20 +493,31 @@ class PresenceService {
     async getOnlineAstrologers(filter) {
         const { total, list, page, limit } = await presence_repository_1.presenceRepository.findOnlineAstrologers(filter);
         const ids = list.map((a) => a.astrologer_id);
-        const redisMap = await redis_presence_service_1.redisPresenceService.getPresenceBulk(ids);
+        const [redisMap, pricingMap] = await Promise.all([
+            redis_presence_service_1.redisPresenceService.getPresenceBulk(ids),
+            pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
+        ]);
         const astrologers = list.map((astro) => {
             const cached = redisMap.get(astro.astrologer_id.toString());
             const effectiveStatus = cached?.status || this.resolveStatusFromDbRow(astro);
             const flags = presence_calculator_service_1.presenceCalculatorService.getBookabilityFromStatus(effectiveStatus);
-            const chatPrice = astro.chat_rate !== null && astro.chat_rate !== undefined && Number(astro.chat_rate) > 0
-                ? Number(astro.chat_rate)
-                : 20;
-            const callPrice = astro.call_rate !== null && astro.call_rate !== undefined && Number(astro.call_rate) > 0
-                ? Number(astro.call_rate)
-                : 25;
-            const videoPrice = astro.video_rate !== null && astro.video_rate !== undefined && Number(astro.video_rate) > 0
-                ? Number(astro.video_rate)
-                : 40;
+            const approvedServices = pricingMap.get(astro.astrologer_id.toString()) || [];
+            const pricingByType = new Map(approvedServices.map((s) => [s.serviceType, s]));
+            const chatP = pricingByType.get('CHAT');
+            const callP = pricingByType.get('VOICE_CALL');
+            const videoP = pricingByType.get('VIDEO_CALL');
+            const chatPrice = chatP?.displayPrice ??
+                (astro.chat_rate !== null && astro.chat_rate !== undefined && Number(astro.chat_rate) > 0
+                    ? Number(astro.chat_rate)
+                    : 20);
+            const callPrice = callP?.displayPrice ??
+                (astro.call_rate !== null && astro.call_rate !== undefined && Number(astro.call_rate) > 0
+                    ? Number(astro.call_rate)
+                    : 25);
+            const videoPrice = videoP?.displayPrice ??
+                (astro.video_rate !== null && astro.video_rate !== undefined && Number(astro.video_rate) > 0
+                    ? Number(astro.video_rate)
+                    : 40);
             return {
                 astrologer_id: Number(astro.astrologer_id),
                 astrologerId: Number(astro.astrologer_id),
@@ -524,6 +536,7 @@ class PresenceService {
                 chatPrice,
                 callPrice,
                 videoPrice,
+                services: approvedServices,
                 status: effectiveStatus,
                 isAvailable: flags.isAvailable,
                 canAcceptChat: flags.canAcceptChat,

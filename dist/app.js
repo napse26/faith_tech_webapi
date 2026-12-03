@@ -38,6 +38,9 @@ const astrologer_chat_routes_1 = require("./modules/chat/astrologer-chat.routes"
 const astrologer_presence_routes_1 = require("./modules/astrologer-presence/routes/astrologer-presence.routes");
 const customer_presence_routes_1 = require("./modules/astrologer-presence/routes/customer-presence.routes");
 const admin_presence_routes_1 = require("./modules/astrologer-presence/routes/admin-presence.routes");
+const astrologer_pricing_routes_1 = require("./modules/astrologer-pricing/routes/astrologer-pricing.routes");
+const admin_pricing_routes_1 = require("./modules/astrologer-pricing/routes/admin-pricing.routes");
+const customer_pricing_routes_1 = require("./modules/astrologer-pricing/routes/customer-pricing.routes");
 const env_1 = require("./config/env");
 const redis_1 = require("./config/redis");
 // Ensure BigInt values serialize cleanly to JSON
@@ -140,7 +143,10 @@ function createApp() {
     app.use('/api/v1/users', birth_details_routes_1.birthDetailsRoutes);
     app.use('/api/v1/users', user_routes_1.userRoutes);
     app.use('/api/v1/astrologer/presence', astrologer_presence_routes_1.astrologerPresenceRoutes);
+    app.use('/api/v1/astrologer/pricing', astrologer_pricing_routes_1.astrologerPricingRoutes);
+    app.use('/api/v1/admin/pricing', admin_pricing_routes_1.adminPricingRoutes);
     app.use('/api/v1/astrologers', customer_presence_routes_1.customerPresenceRoutes);
+    app.use('/api/v1/astrologers', customer_pricing_routes_1.customerPricingRoutes);
     app.use('/api/v1/astrologers', astrologer_routes_1.astrologerRoutes);
     app.use('/api/v1/admin/astrologers', admin_presence_routes_1.adminPresenceRoutes);
     app.use('/api/v1/admin/astrologers', admin_astrologer_routes_1.adminAstrologerRoutes);

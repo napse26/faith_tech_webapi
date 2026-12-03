@@ -1,0 +1,18 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.adminPricingRoutes = void 0;
+const express_1 = require("express");
+const auth_middleware_1 = require("../../../common/middleware/auth.middleware");
+const validate_1 = require("../../../common/middleware/validate");
+const maker_checker_middleware_1 = require("../middleware/maker-checker.middleware");
+const admin_pricing_controller_1 = require("../controllers/admin-pricing.controller");
+const pricing_validator_1 = require("../validators/pricing.validator");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticate, maker_checker_middleware_1.requirePricingChecker);
+router.get('/overview', admin_pricing_controller_1.adminPricingController.getOverview);
+router.get('/history', (0, validate_1.validate)({ query: pricing_validator_1.adminPricingHistoryQuerySchema }), admin_pricing_controller_1.adminPricingController.getHistory);
+router.get('/requests', (0, validate_1.validate)({ query: pricing_validator_1.adminPricingRequestsQuerySchema }), admin_pricing_controller_1.adminPricingController.getRequests);
+router.get('/requests/:requestId', admin_pricing_controller_1.adminPricingController.getRequestDetails);
+router.post('/requests/:requestId/approve', (0, validate_1.validate)({ body: pricing_validator_1.approvePricingRequestSchema }), admin_pricing_controller_1.adminPricingController.approveRequest);
+router.post('/requests/:requestId/reject', (0, validate_1.validate)({ body: pricing_validator_1.rejectPricingRequestSchema }), admin_pricing_controller_1.adminPricingController.rejectRequest);
+exports.adminPricingRoutes = router;

@@ -2,6 +2,8 @@ import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { PublicAstrologerPresence } from '../astrologer-presence/types/presence.types';
+import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { CustomerServicePricingView } from '../astrologer-pricing/types/pricing.types';
 import {
   ApplyAstrologerDto,
   UpdateAstrologerProfileDto,
@@ -616,12 +618,17 @@ export class AstrologerService {
 
   async getPricing(userId: bigint) {
     const astro = await this.getAstrologerByUserId(userId);
+    const servicePricing =
+      astro.onboarding_status === 'APPROVED'
+        ? await astrologerPricingService.getAstrologerCurrentPricing(userId)
+        : [];
     return {
       astrologerId: astro.astrologer_id,
       chatRate: astro.chat_rate,
       callRate: astro.call_rate,
       videoRate: astro.video_rate,
-      commissionPercentage: astro.commission_percentage
+      commissionPercentage: astro.commission_percentage,
+      services: servicePricing
     };
   }
 
@@ -636,6 +643,13 @@ export class AstrologerService {
         video_rate: dto.videoRate !== undefined ? dto.videoRate : astro.video_rate,
         updated_on: new Date()
       }
+    });
+
+    // Sync updated base prices into astrologer_service_pricing with audit history
+    await astrologerPricingService.syncBaseRatesFromProfile(astro.astrologer_id, userId, {
+      chatRate: dto.chatRate,
+      callRate: dto.callRate,
+      videoRate: dto.videoRate
     });
 
     return {
@@ -1131,7 +1145,11 @@ export class AstrologerService {
 
   // 9. PUBLIC DISCOVERY (Customers)
 
-  private formatAstrologerCard(astro: any, livePresence?: PublicAstrologerPresence) {
+  private formatAstrologerCard(
+    astro: any,
+    livePresence?: PublicAstrologerPresence,
+    approvedPricing?: CustomerServicePricingView[]
+  ) {
     const isOnline = Boolean(astro.is_online);
     const isBusy = Boolean(astro.is_busy);
     let status: string = 'OFFLINE';
@@ -1172,54 +1190,72 @@ export class AstrologerService {
       }
     }
 
-    const chatPrice = astro.chat_rate !== null && astro.chat_rate !== undefined && Number(astro.chat_rate) > 0
-      ? Number(astro.chat_rate)
-      : 20;
-    const callPrice = astro.call_rate !== null && astro.call_rate !== undefined && Number(astro.call_rate) > 0
-      ? Number(astro.call_rate)
-      : 25;
-    const videoPrice = astro.video_rate !== null && astro.video_rate !== undefined && Number(astro.video_rate) > 0
-      ? Number(astro.video_rate)
-      : 40;
+    const pricingByType = new Map<string, CustomerServicePricingView>(
+      (approvedPricing || []).map((p) => [p.serviceType, p])
+    );
 
-    const services = [
-      {
-        service_code: 'CHAT',
-        service_name: 'Chat Consultation',
-        original_price: null,
-        current_price: chatPrice,
-        discount_percentage: null,
-        currency: 'INR',
-        pricing_unit: 'PER_MINUTE',
-        is_enabled: true,
+    const fallbackChatBase =
+      astro.chat_rate !== null && astro.chat_rate !== undefined && Number(astro.chat_rate) > 0
+        ? Number(astro.chat_rate)
+        : 20;
+    const fallbackCallBase =
+      astro.call_rate !== null && astro.call_rate !== undefined && Number(astro.call_rate) > 0
+        ? Number(astro.call_rate)
+        : 25;
+    const fallbackVideoBase =
+      astro.video_rate !== null && astro.video_rate !== undefined && Number(astro.video_rate) > 0
+        ? Number(astro.video_rate)
+        : 40;
+
+    const buildServiceItem = (
+      canonicalType: string,
+      legacyCode: string,
+      defaultName: string,
+      fallbackBase: number
+    ) => {
+      const p = pricingByType.get(canonicalType);
+      const basePrice = p ? p.basePrice : fallbackBase;
+      const isOfferActive = p ? p.isOfferActive : false;
+      const offerPrice = p && p.isOfferActive ? p.offerPrice : null;
+      const displayPrice = p ? p.displayPrice : fallbackBase;
+      const discountAmount = p && p.isOfferActive ? p.discountAmount : 0;
+      const discountPercentage = p && p.isOfferActive ? p.discountPercentage : 0;
+      const currency = p ? p.currency : 'INR';
+      const pricingUnit = p ? p.pricingUnit : 'PER_MINUTE';
+
+      return {
+        service_code: legacyCode,
+        service_name: p?.serviceName || defaultName,
+        serviceType: canonicalType,
+        original_price: isOfferActive ? basePrice : null,
+        current_price: displayPrice,
+        discount_percentage: isOfferActive ? discountPercentage : null,
+        basePrice,
+        offerPrice,
+        discountAmount,
+        discountPercentage,
+        isOfferActive,
+        displayPrice,
+        currency,
+        pricing_unit: pricingUnit,
+        pricingUnit,
+        is_enabled: p ? p.isActive : true,
         is_available: isAvailable,
         can_join_waitlist: false
-      },
-      {
-        service_code: 'CALL',
-        service_name: 'Call Consultation',
-        original_price: null,
-        current_price: callPrice,
-        discount_percentage: null,
-        currency: 'INR',
-        pricing_unit: 'PER_MINUTE',
-        is_enabled: true,
-        is_available: isAvailable,
-        can_join_waitlist: false
-      },
-      {
-        service_code: 'VIDEO',
-        service_name: 'Video Consultation',
-        original_price: null,
-        current_price: videoPrice,
-        discount_percentage: null,
-        currency: 'INR',
-        pricing_unit: 'PER_MINUTE',
-        is_enabled: true,
-        is_available: isAvailable,
-        can_join_waitlist: false
-      }
-    ];
+      };
+    };
+
+    const chatService = buildServiceItem('CHAT', 'CHAT', 'Chat Consultation', fallbackChatBase);
+    const callService = buildServiceItem('VOICE_CALL', 'CALL', 'Call Consultation', fallbackCallBase);
+    const videoService = buildServiceItem('VIDEO_CALL', 'VIDEO', 'Video Consultation', fallbackVideoBase);
+
+    const extraServices = (approvedPricing || [])
+      .filter((p) => !['CHAT', 'VOICE_CALL', 'VIDEO_CALL'].includes(p.serviceType))
+      .map((p) => buildServiceItem(p.serviceType, p.serviceCode, p.serviceName, p.basePrice));
+
+    const services = [chatService, callService, videoService, ...extraServices];
+    const chatPrice = chatService.displayPrice;
+    const callPrice = callService.displayPrice;
 
     return {
       astrologer_id: Number(astro.astrologer_id),
@@ -1356,10 +1392,20 @@ export class AstrologerService {
       })
     ]);
 
-    const presenceMap = await presenceService.getEffectivePresenceMap(list.map(a => a.astrologer_id));
+    const ids = list.map(a => a.astrologer_id);
+    const [presenceMap, pricingMap] = await Promise.all([
+      presenceService.getEffectivePresenceMap(ids),
+      astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
+    ]);
 
     return {
-      astrologers: list.map(a => this.formatAstrologerCard(a, presenceMap.get(a.astrologer_id.toString()))),
+      astrologers: list.map(a =>
+        this.formatAstrologerCard(
+          a,
+          presenceMap.get(a.astrologer_id.toString()),
+          pricingMap.get(a.astrologer_id.toString())
+        )
+      ),
       pagination: {
         total,
         page,
@@ -1415,8 +1461,15 @@ export class AstrologerService {
       throw new NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
     }
 
-    const presenceMap = await presenceService.getEffectivePresenceMap([astro.astrologer_id]);
-    return this.formatAstrologerCard(astro, presenceMap.get(astro.astrologer_id.toString()));
+    const [presenceMap, pricingMap] = await Promise.all([
+      presenceService.getEffectivePresenceMap([astro.astrologer_id]),
+      astrologerPricingService.getApprovedPricingMapForAstrologers([astro.astrologer_id])
+    ]);
+    return this.formatAstrologerCard(
+      astro,
+      presenceMap.get(astro.astrologer_id.toString()),
+      pricingMap.get(astro.astrologer_id.toString())
+    );
   }
 
   async getPublicAvailability(astrologerId: bigint) {

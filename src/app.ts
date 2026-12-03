@@ -32,6 +32,9 @@ import { astrologerChatRoutes } from './modules/chat/astrologer-chat.routes';
 import { astrologerPresenceRoutes } from './modules/astrologer-presence/routes/astrologer-presence.routes';
 import { customerPresenceRoutes } from './modules/astrologer-presence/routes/customer-presence.routes';
 import { adminPresenceRoutes } from './modules/astrologer-presence/routes/admin-presence.routes';
+import { astrologerPricingRoutes } from './modules/astrologer-pricing/routes/astrologer-pricing.routes';
+import { adminPricingRoutes } from './modules/astrologer-pricing/routes/admin-pricing.routes';
+import { customerPricingRoutes } from './modules/astrologer-pricing/routes/customer-pricing.routes';
 import { env } from './config/env';
 import { isRedisAvailable } from './config/redis';
 
@@ -175,7 +178,10 @@ export function createApp(): Express {
   app.use('/api/v1/users', birthDetailsRoutes);
   app.use('/api/v1/users', userRoutes);
   app.use('/api/v1/astrologer/presence', astrologerPresenceRoutes);
+  app.use('/api/v1/astrologer/pricing', astrologerPricingRoutes);
+  app.use('/api/v1/admin/pricing', adminPricingRoutes);
   app.use('/api/v1/astrologers', customerPresenceRoutes);
+  app.use('/api/v1/astrologers', customerPricingRoutes);
   app.use('/api/v1/astrologers', astrologerRoutes);
   app.use('/api/v1/admin/astrologers', adminPresenceRoutes);
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);

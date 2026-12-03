@@ -6,6 +6,7 @@ const wallet_service_1 = require("../wallet/wallet.service");
 const app_error_1 = require("../../common/errors/app-error");
 const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
+const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
 class ConsultationBillingService {
     /**
      * 1. Start billing for a consultation session
@@ -23,20 +24,22 @@ class ConsultationBillingService {
         if (!astro) {
             throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
         }
-        const rate = params.ratePerMinute || Number(astro.chat_rate || 20);
+        const now = new Date();
+        const consultType = (params.consultationType || 'CHAT').toUpperCase();
+        // Authoritatively resolve approved active pricing (ALWAYS uses approved offer price when active; NEVER trusts frontend price)
+        const pricingSnapshot = await pricing_service_1.astrologerPricingService.resolveActiveRateForConsultation(params.astrologerId, consultType);
+        const rate = pricingSnapshot.chargedPrice;
         const reserveMinutes = params.reserveMinutes || 5;
-        const holdAmount = rate * reserveMinutes;
-        // Create hold reservation on customer wallet
+        const holdAmount = Number((rate * reserveMinutes).toFixed(2));
+        // Create hold reservation on customer wallet using authoritative approved rate
         const holdRef = `CONS_HOLD_${sessionId}_${Date.now()}`;
         const holdResult = await wallet_service_1.walletService.createHold(params.customerUserId, {
             amount: holdAmount,
             consultationId: sessionId,
             holdReference: holdRef,
-            reason: `Initial ${reserveMinutes}-min reservation for consultation`,
+            reason: `Initial ${reserveMinutes}-min reservation for ${consultType} consultation (${pricingSnapshot.pricingType})`,
             expiresInMinutes: 120
         });
-        const now = new Date();
-        const consultType = (params.consultationType || 'CHAT').toUpperCase();
         // Atomically lock astrologer row & create active billing session (prevents concurrent double-booking)
         let session;
         try {
@@ -52,6 +55,10 @@ class ConsultationBillingService {
                         customer_user_id: params.customerUserId,
                         astrologer_id: params.astrologerId,
                         rate_per_minute: rate,
+                        base_rate_per_minute: pricingSnapshot.basePrice,
+                        offer_rate_per_minute: pricingSnapshot.offerPrice,
+                        pricing_request_id: pricingSnapshot.pricingRequestId,
+                        pricing_snapshot: pricingSnapshot,
                         hold_reference: holdRef,
                         status: 'ACTIVE',
                         billing_started_at: now
@@ -59,6 +66,11 @@ class ConsultationBillingService {
                     update: {
                         status: 'ACTIVE',
                         consultation_type: consultType,
+                        rate_per_minute: rate,
+                        base_rate_per_minute: pricingSnapshot.basePrice,
+                        offer_rate_per_minute: pricingSnapshot.offerPrice,
+                        pricing_request_id: pricingSnapshot.pricingRequestId,
+                        pricing_snapshot: pricingSnapshot,
                         billing_started_at: now,
                         hold_reference: holdRef,
                         updated_at: now
@@ -91,6 +103,7 @@ class ConsultationBillingService {
             status: session.status,
             billing_state: session.status,
             rate_per_minute: Number(session.rate_per_minute),
+            pricing_snapshot: pricingSnapshot,
             hold_reference: session.hold_reference,
             reserved_amount: holdAmount,
             billing_started_at: session.billing_started_at

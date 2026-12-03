@@ -1,0 +1,168 @@
+{
+  "info": {
+    "name": "FaithTech Astrologer Service Pricing & Maker-Checker API",
+    "description": "Complete Postman collection for Astrologer (Maker), Admin (Checker), and Customer Service-Wise Pricing APIs.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "astrologerToken", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "astrologerId", "value": "1" },
+    { "key": "requestId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "A. Astrologer Pricing (Maker)",
+      "item": [
+        {
+          "name": "1. Get Current Approved Pricing",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{astrologerToken}}" }],
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing"
+          }
+        },
+        {
+          "name": "2. Submit New Offer Price",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"serviceType\": \"CHAT\",\n  \"proposedOfferPrice\": 20,\n  \"reason\": \"Special promotional offer\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing/submit"
+          }
+        },
+        {
+          "name": "3. Revise Offer Price for Service",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"proposedOfferPrice\": 18,\n  \"reason\": \"Updated promotional pricing\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing/CHAT"
+          }
+        },
+        {
+          "name": "4. List My Pricing Requests",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{astrologerToken}}" }],
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing/requests?status=PENDING"
+          }
+        },
+        {
+          "name": "5. Get Pricing Request Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{astrologerToken}}" }],
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing/requests/{{requestId}}"
+          }
+        },
+        {
+          "name": "6. Cancel Pending Pricing Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{astrologerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Withdrawing request\"\n}" },
+            "url": "{{baseUrl}}/api/v1/astrologer/pricing/requests/{{requestId}}/cancel"
+          }
+        }
+      ]
+    },
+    {
+      "name": "B. Admin Maker-Checker (Checker)",
+      "item": [
+        {
+          "name": "1. List Pricing Requests",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/pricing/requests?status=PENDING&page=1&limit=20"
+          }
+        },
+        {
+          "name": "2. Get Pricing Request Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/pricing/requests/{{requestId}}"
+          }
+        },
+        {
+          "name": "3. Approve Pricing Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"remarks\": \"Approved after verification\",\n  \"effectiveFrom\": null,\n  \"effectiveUntil\": null\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/pricing/requests/{{requestId}}/approve"
+          }
+        },
+        {
+          "name": "4. Reject Pricing Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"rejectionReason\": \"Offer price is below the permitted minimum\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/pricing/requests/{{requestId}}/reject"
+          }
+        },
+        {
+          "name": "5. Pricing Approval History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/pricing/history?page=1&limit=20"
+          }
+        },
+        {
+          "name": "6. Admin Pricing Overview",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/pricing/overview"
+          }
+        }
+      ]
+    },
+    {
+      "name": "C. Customer Public Pricing",
+      "item": [
+        {
+          "name": "1. Get Astrologer Services & Approved Pricing",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers/{{astrologerId}}/services"
+          }
+        },
+        {
+          "name": "2. List Astrologers (with Approved Offers)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers?page=1&limit=10"
+          }
+        },
+        {
+          "name": "3. Get Astrologer Public Profile (with Approved Offers)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/astrologers/{{astrologerId}}"
+          }
+        }
+      ]
+    }
+  ]
+}
