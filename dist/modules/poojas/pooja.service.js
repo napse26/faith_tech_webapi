@@ -3,185 +3,235 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.poojaService = exports.PoojaService = void 0;
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
+const cache_1 = require("../../common/utils/cache");
 const refund_service_1 = require("../refunds/services/refund.service");
 class PoojaService {
     // =========================================================================
     // 1. PUBLIC POOJA CATALOG
     // =========================================================================
     async getCategories() {
-        const categories = await database_1.prisma.pooja_categories.findMany({
-            where: { is_active: true },
-            orderBy: { sort_order: 'asc' }
+        return cache_1.appCache.getOrSet('poojas:public:categories', 60, async () => {
+            const categories = await database_1.prisma.pooja_categories.findMany({
+                where: { is_active: true },
+                orderBy: { sort_order: 'asc' }
+            });
+            return categories.map(c => ({
+                categoryId: c.category_id,
+                name: c.name,
+                code: c.code,
+                description: c.description,
+                imageUrl: c.image_url,
+                sortOrder: c.sort_order,
+                isActive: c.is_active
+            }));
         });
-        return categories.map(c => ({
-            categoryId: c.category_id,
-            name: c.name,
-            code: c.code,
-            description: c.description,
-            imageUrl: c.image_url,
-            sortOrder: c.sort_order,
-            isActive: c.is_active
-        }));
     }
     async listPoojas(query) {
         const page = Math.max(1, query.page || 1);
         const limit = Math.min(50, Math.max(1, query.limit || 10));
-        const skip = (page - 1) * limit;
-        const where = {
-            status: 'PUBLISHED'
-        };
-        if (query.categoryId) {
-            where.category_id = query.categoryId;
-        }
-        else if (query.category) {
-            const catSearch = query.category.trim();
-            const matchedCat = await database_1.prisma.pooja_categories.findFirst({
-                where: {
-                    OR: [
-                        { code: { equals: catSearch, mode: 'insensitive' } },
-                        { name: { contains: catSearch, mode: 'insensitive' } }
-                    ]
-                }
-            });
-            if (matchedCat) {
-                where.category_id = matchedCat.category_id;
+        const cacheKey = `poojas:public:list:${JSON.stringify({
+            page,
+            limit,
+            categoryId: query.categoryId,
+            category: query.category?.trim().toLowerCase() || '',
+            isFeatured: query.isFeatured,
+            isScheduled: query.isScheduled,
+            liveStreamingOnly: query.liveStreamingOnly,
+            minRating: query.minRating,
+            language: query.language,
+            deliveryMode: query.deliveryMode,
+            search: query.search?.trim().toLowerCase() || '',
+            sankalpFee: query.sankalpFee,
+            minPrice: query.minPrice,
+            maxPrice: query.maxPrice
+        })}`;
+        return cache_1.appCache.getOrSet(cacheKey, 30, async () => {
+            const skip = (page - 1) * limit;
+            const where = {
+                status: 'PUBLISHED'
+            };
+            if (query.categoryId) {
+                where.category_id = query.categoryId;
             }
-        }
-        if (query.isFeatured !== undefined) {
-            where.is_featured = query.isFeatured;
-        }
-        if (query.isScheduled !== undefined) {
-            where.is_scheduled = query.isScheduled;
-        }
-        if (query.liveStreamingOnly === true) {
-            where.live_streaming_available = true;
-        }
-        if (query.minRating !== undefined && query.minRating > 0) {
-            where.rating = {
-                gte: query.minRating
-            };
-        }
-        if (query.language) {
-            where.supported_languages = {
-                has: query.language
-            };
-        }
-        if (query.deliveryMode) {
-            where.delivery_modes = {
-                has: query.deliveryMode
-            };
-        }
-        if (query.search) {
-            where.OR = [
-                { title: { contains: query.search, mode: 'insensitive' } },
-                { short_description: { contains: query.search, mode: 'insensitive' } },
-                { temple_name: { contains: query.search, mode: 'insensitive' } },
-                { temple_location: { contains: query.search, mode: 'insensitive' } }
-            ];
-        }
-        // Price filter (sankalpFee)
-        let packagePriceFilter = { is_active: true };
-        if (query.sankalpFee === 'under_1100') {
-            packagePriceFilter.price = { lte: 1100 };
-        }
-        else if (query.sankalpFee === '1100_to_2500') {
-            packagePriceFilter.price = { gte: 1100, lte: 2500 };
-        }
-        else if (query.sankalpFee === 'above_2500') {
-            packagePriceFilter.price = { gte: 2500 };
-        }
-        else if (query.minPrice !== undefined || query.maxPrice !== undefined) {
-            packagePriceFilter.price = {};
-            if (query.minPrice !== undefined)
-                packagePriceFilter.price.gte = query.minPrice;
-            if (query.maxPrice !== undefined)
-                packagePriceFilter.price.lte = query.maxPrice;
-        }
-        if (query.sankalpFee || query.minPrice !== undefined || query.maxPrice !== undefined) {
-            where.pooja_packages = {
-                some: packagePriceFilter
-            };
-        }
-        const [total, poojas] = await Promise.all([
-            database_1.prisma.poojas.count({ where }),
-            database_1.prisma.poojas.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy: [{ is_featured: 'desc' }, { created_at: 'desc' }],
-                include: {
-                    pooja_categories: true,
-                    pooja_packages: {
-                        where: { is_active: true },
-                        orderBy: { price: 'asc' }
+            else if (query.category) {
+                const catSearch = query.category.trim();
+                const matchedCat = await database_1.prisma.pooja_categories.findFirst({
+                    where: {
+                        OR: [
+                            { code: { equals: catSearch, mode: 'insensitive' } },
+                            { name: { contains: catSearch, mode: 'insensitive' } }
+                        ]
                     },
-                    pooja_slots: {
-                        where: {
-                            is_active: true,
-                            slot_date: { gte: new Date(new Date().setHours(0, 0, 0, 0)) }
-                        },
-                        orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
-                        take: 1
-                    }
+                    select: { category_id: true }
+                });
+                if (matchedCat) {
+                    where.category_id = matchedCat.category_id;
                 }
-            })
-        ]);
-        return {
-            poojas: poojas.map(p => {
-                const startingPrice = p.pooja_packages.length > 0
-                    ? Math.min(...p.pooja_packages.map(pkg => Number(pkg.discount_price ?? pkg.price)))
-                    : 0;
-                let timing = 'Select your preferred date & time';
-                if (p.is_scheduled && p.pooja_slots.length > 0) {
-                    const s = p.pooja_slots[0];
-                    const slotDateStr = s.slot_date.toLocaleDateString('en-GB', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric'
-                    });
-                    timing = `${slotDateStr} • ${s.start_time.slice(0, 5)} - ${s.end_time.slice(0, 5)}`;
-                }
-                else if (p.is_scheduled) {
-                    timing = 'Upcoming Daily & Muhurat Slots';
-                }
-                const shortBenefits = (p.benefits && p.benefits.length >= 2)
-                    ? [p.benefits[0], p.benefits[1]]
-                    : (p.benefits || []);
-                return {
-                    poojaId: p.pooja_id,
-                    title: p.title,
-                    slug: p.slug,
-                    tag: p.tag || (p.is_featured ? "Today's Special Ritual" : p.pooja_categories.name),
-                    category: p.pooja_categories.name,
-                    categoryCode: p.pooja_categories.code,
-                    bannerUrl: p.banner_url || p.image_url,
-                    imageUrl: p.image_url || p.banner_url,
-                    rating: Number(p.rating ?? 4.90),
-                    totalReviews: p.total_reviews ?? 0,
-                    location: p.temple_location || p.temple_name || 'Sanatan Sacred Kshetra',
-                    templeName: p.temple_name,
-                    timing,
-                    shortBenefits,
-                    benefits: p.benefits || [],
-                    price: startingPrice,
-                    startingPrice,
-                    participateNowLink: `/api/v1/poojas/${p.slug}`,
-                    isFeatured: p.is_featured ?? false,
-                    isScheduled: p.is_scheduled ?? true,
-                    liveStreamingAvailable: p.live_streaming_available ?? true,
-                    durationMinutes: p.duration_minutes,
-                    packagesCount: p.pooja_packages.length
-                };
-            }),
-            pagination: {
-                total,
-                page,
-                limit,
-                totalPages: Math.ceil(total / limit)
             }
-        };
+            if (query.isFeatured !== undefined) {
+                where.is_featured = query.isFeatured;
+            }
+            if (query.isScheduled !== undefined) {
+                where.is_scheduled = query.isScheduled;
+            }
+            if (query.liveStreamingOnly === true) {
+                where.live_streaming_available = true;
+            }
+            if (query.minRating !== undefined && query.minRating > 0) {
+                where.rating = {
+                    gte: query.minRating
+                };
+            }
+            if (query.language) {
+                where.supported_languages = {
+                    has: query.language
+                };
+            }
+            if (query.deliveryMode) {
+                where.delivery_modes = {
+                    has: query.deliveryMode
+                };
+            }
+            if (query.search) {
+                where.OR = [
+                    { title: { contains: query.search, mode: 'insensitive' } },
+                    { short_description: { contains: query.search, mode: 'insensitive' } },
+                    { temple_name: { contains: query.search, mode: 'insensitive' } },
+                    { temple_location: { contains: query.search, mode: 'insensitive' } }
+                ];
+            }
+            // Price filter (sankalpFee)
+            let packagePriceFilter = { is_active: true };
+            if (query.sankalpFee === 'under_1100') {
+                packagePriceFilter.price = { lte: 1100 };
+            }
+            else if (query.sankalpFee === '1100_to_2500') {
+                packagePriceFilter.price = { gte: 1100, lte: 2500 };
+            }
+            else if (query.sankalpFee === 'above_2500') {
+                packagePriceFilter.price = { gte: 2500 };
+            }
+            else if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+                packagePriceFilter.price = {};
+                if (query.minPrice !== undefined)
+                    packagePriceFilter.price.gte = query.minPrice;
+                if (query.maxPrice !== undefined)
+                    packagePriceFilter.price.lte = query.maxPrice;
+            }
+            if (query.sankalpFee || query.minPrice !== undefined || query.maxPrice !== undefined) {
+                where.pooja_packages = {
+                    some: packagePriceFilter
+                };
+            }
+            const todayStart = new Date();
+            todayStart.setHours(0, 0, 0, 0);
+            // Lean select avoids loading heavy description/significance/ritual_steps/pooja_process JSON columns on list calls
+            const [total, poojas] = await Promise.all([
+                database_1.prisma.poojas.count({ where }),
+                database_1.prisma.poojas.findMany({
+                    where,
+                    skip,
+                    take: limit,
+                    orderBy: [{ is_featured: 'desc' }, { created_at: 'desc' }],
+                    select: {
+                        pooja_id: true,
+                        title: true,
+                        slug: true,
+                        tag: true,
+                        banner_url: true,
+                        image_url: true,
+                        rating: true,
+                        total_reviews: true,
+                        temple_location: true,
+                        temple_name: true,
+                        benefits: true,
+                        is_featured: true,
+                        is_scheduled: true,
+                        live_streaming_available: true,
+                        duration_minutes: true,
+                        pooja_categories: {
+                            select: { name: true, code: true }
+                        },
+                        pooja_packages: {
+                            where: { is_active: true },
+                            orderBy: { price: 'asc' },
+                            select: { price: true, discount_price: true }
+                        },
+                        pooja_slots: {
+                            where: {
+                                is_active: true,
+                                slot_date: { gte: todayStart }
+                            },
+                            orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
+                            take: 1,
+                            select: { slot_date: true, start_time: true, end_time: true }
+                        }
+                    }
+                })
+            ]);
+            return {
+                poojas: poojas.map(p => {
+                    const startingPrice = p.pooja_packages.length > 0
+                        ? Math.min(...p.pooja_packages.map(pkg => Number(pkg.discount_price ?? pkg.price)))
+                        : 0;
+                    let timing = 'Select your preferred date & time';
+                    if (p.is_scheduled && p.pooja_slots.length > 0) {
+                        const s = p.pooja_slots[0];
+                        const slotDateStr = s.slot_date.toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric'
+                        });
+                        timing = `${slotDateStr} • ${s.start_time.slice(0, 5)} - ${s.end_time.slice(0, 5)}`;
+                    }
+                    else if (p.is_scheduled) {
+                        timing = 'Upcoming Daily & Muhurat Slots';
+                    }
+                    const shortBenefits = (p.benefits && p.benefits.length >= 2)
+                        ? [p.benefits[0], p.benefits[1]]
+                        : (p.benefits || []);
+                    return {
+                        poojaId: p.pooja_id,
+                        title: p.title,
+                        slug: p.slug,
+                        tag: p.tag || (p.is_featured ? "Today's Special Ritual" : p.pooja_categories.name),
+                        category: p.pooja_categories.name,
+                        categoryCode: p.pooja_categories.code,
+                        bannerUrl: p.banner_url || p.image_url,
+                        imageUrl: p.image_url || p.banner_url,
+                        rating: Number(p.rating ?? 4.90),
+                        totalReviews: p.total_reviews ?? 0,
+                        location: p.temple_location || p.temple_name || 'Sanatan Sacred Kshetra',
+                        templeName: p.temple_name,
+                        timing,
+                        shortBenefits,
+                        benefits: p.benefits || [],
+                        price: startingPrice,
+                        startingPrice,
+                        participateNowLink: `/api/v1/poojas/${p.slug}`,
+                        isFeatured: p.is_featured ?? false,
+                        isScheduled: p.is_scheduled ?? true,
+                        liveStreamingAvailable: p.live_streaming_available ?? true,
+                        durationMinutes: p.duration_minutes,
+                        packagesCount: p.pooja_packages.length
+                    };
+                }),
+                pagination: {
+                    total,
+                    page,
+                    limit,
+                    totalPages: Math.ceil(total / limit)
+                }
+            };
+        });
     }
     async getPoojaDetails(idOrSlug) {
+        const cacheKey = `poojas:public:detail:${idOrSlug}`;
+        return cache_1.appCache.getOrSet(cacheKey, 30, async () => {
+            return this.loadPoojaDetails(idOrSlug);
+        });
+    }
+    async loadPoojaDetails(idOrSlug) {
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
         const pooja = await database_1.prisma.poojas.findFirst({
             where: isUuid

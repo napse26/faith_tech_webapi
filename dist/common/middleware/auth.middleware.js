@@ -15,11 +15,30 @@ async function authenticate(req, res, next) {
     const token = authHeader.substring(7).trim();
     try {
         const payload = session_service_1.sessionService.verifyAccessToken(token);
-        // Verify session is active in database (revocation check)
-        const session = await database_1.prisma.user_sessions.findUnique({
-            where: { id: payload.sid },
-            select: { id: true, revoked_at: true, expires_at: true }
-        });
+        const userId = BigInt(payload.sub);
+        // Parallelize session revocation check and user+roles lookup (cuts 1 full DB round-trip per auth request)
+        const [session, user] = await Promise.all([
+            database_1.prisma.user_sessions.findUnique({
+                where: { id: payload.sid },
+                select: { id: true, revoked_at: true, expires_at: true }
+            }),
+            database_1.prisma.users.findUnique({
+                where: { user_id: userId },
+                select: {
+                    user_id: true,
+                    mobile_no: true,
+                    status: true,
+                    is_active: true,
+                    user_roles: {
+                        select: {
+                            roles: {
+                                select: { role_name: true }
+                            }
+                        }
+                    }
+                }
+            })
+        ]);
         if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
             next(new app_error_1.UnauthorizedError('Session has been revoked or expired', 'SESSION_REVOKED'));
             return;
@@ -29,17 +48,6 @@ async function authenticate(req, res, next) {
             where: { id: session.id },
             data: { last_active_at: new Date() }
         }).catch(() => { });
-        // Verify user in DB with their roles
-        const user = await database_1.prisma.users.findUnique({
-            where: { user_id: BigInt(payload.sub) },
-            include: {
-                user_roles: {
-                    include: {
-                        roles: true
-                    }
-                }
-            }
-        });
         if (!user) {
             next(new app_error_1.UnauthorizedError('User account not found', 'USER_NOT_FOUND'));
             return;

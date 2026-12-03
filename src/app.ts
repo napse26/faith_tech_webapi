@@ -3,6 +3,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import swaggerUi from 'swagger-ui-express';
 import { requestIdMiddleware } from './common/middleware/request-id';
+import { compressionMiddleware } from './common/middleware/compression';
 import { errorHandler } from './common/middleware/error-handler';
 import { globalLimiter } from './common/middleware/rate-limiter';
 import { prisma } from './config/database';
@@ -81,8 +82,9 @@ export function createApp(): Express {
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-  // Request correlation / trace ID
+  // Request correlation / trace ID & gzip JSON response compression
   app.use(requestIdMiddleware);
+  app.use(compressionMiddleware);
 
   // Root route: Redirect browsers to Swagger UI documentation, return API info for JSON clients
   app.get('/', (req: Request, res: Response) => {

@@ -10,6 +10,7 @@ const helmet_1 = __importDefault(require("helmet"));
 const cors_1 = __importDefault(require("cors"));
 const swagger_ui_express_1 = __importDefault(require("swagger-ui-express"));
 const request_id_1 = require("./common/middleware/request-id");
+const compression_1 = require("./common/middleware/compression");
 const error_handler_1 = require("./common/middleware/error-handler");
 const rate_limiter_1 = require("./common/middleware/rate-limiter");
 const database_1 = require("./config/database");
@@ -77,8 +78,9 @@ function createApp() {
     }));
     app.use(express_1.default.json({ limit: '1mb' }));
     app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
-    // Request correlation / trace ID
+    // Request correlation / trace ID & gzip JSON response compression
     app.use(request_id_1.requestIdMiddleware);
+    app.use(compression_1.compressionMiddleware);
     // Root route: Redirect browsers to Swagger UI documentation, return API info for JSON clients
     app.get('/', (req, res) => {
         if (req.accepts('html')) {

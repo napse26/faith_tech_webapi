@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.astrologerService = exports.AstrologerService = void 0;
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
+const cache_1 = require("../../common/utils/cache");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
 class AstrologerService {
@@ -1093,55 +1094,130 @@ class AstrologerService {
     async listPublicAstrologers(query) {
         const page = Math.max(1, query.page || 1);
         const limit = Math.min(50, Math.max(1, query.limit || 10));
-        const skip = (page - 1) * limit;
-        const where = {
-            onboarding_status: 'APPROVED'
-        };
-        if (query.isOnline !== undefined) {
-            where.is_online = query.isOnline;
-        }
-        if (query.gender) {
-            where.gender = query.gender;
-        }
-        if (query.isFeatured !== undefined) {
-            where.is_featured = query.isFeatured;
-        }
-        if (query.isRecommended !== undefined) {
-            where.is_recommended = query.isRecommended;
-        }
-        if (query.search) {
-            where.OR = [
-                { display_name: { contains: query.search, mode: 'insensitive' } },
-                { astrology_tradition: { contains: query.search, mode: 'insensitive' } },
-                { city: { contains: query.search, mode: 'insensitive' } }
-            ];
-        }
-        if (query.specializationId) {
-            where.astrologer_specializations = {
-                some: { specialization_id: query.specializationId }
+        const cacheKey = `astrologers:public:list:${JSON.stringify({
+            page,
+            limit,
+            isOnline: query.isOnline,
+            gender: query.gender,
+            isFeatured: query.isFeatured,
+            isRecommended: query.isRecommended,
+            search: query.search?.trim().toLowerCase() || '',
+            specializationId: query.specializationId,
+            languageId: query.languageId,
+            sortBy: query.sortBy || 'default'
+        })}`;
+        return cache_1.appCache.getOrSet(cacheKey, 15, async () => {
+            const skip = (page - 1) * limit;
+            const where = {
+                onboarding_status: 'APPROVED'
             };
-        }
-        if (query.languageId) {
-            where.astrologer_languages = {
-                some: { language_id: query.languageId }
+            if (query.isOnline !== undefined) {
+                where.is_online = query.isOnline;
+            }
+            if (query.gender) {
+                where.gender = query.gender;
+            }
+            if (query.isFeatured !== undefined) {
+                where.is_featured = query.isFeatured;
+            }
+            if (query.isRecommended !== undefined) {
+                where.is_recommended = query.isRecommended;
+            }
+            if (query.search) {
+                where.OR = [
+                    { display_name: { contains: query.search, mode: 'insensitive' } },
+                    { astrology_tradition: { contains: query.search, mode: 'insensitive' } },
+                    { city: { contains: query.search, mode: 'insensitive' } }
+                ];
+            }
+            if (query.specializationId) {
+                where.astrologer_specializations = {
+                    some: { specialization_id: query.specializationId }
+                };
+            }
+            if (query.languageId) {
+                where.astrologer_languages = {
+                    some: { language_id: query.languageId }
+                };
+            }
+            let orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
+            if (query.sortBy === 'experience')
+                orderBy = [{ is_featured: 'desc' }, { experience_years: 'desc' }];
+            if (query.sortBy === 'price_asc')
+                orderBy = [{ is_featured: 'desc' }, { chat_rate: 'asc' }];
+            if (query.sortBy === 'price_desc')
+                orderBy = [{ is_featured: 'desc' }, { chat_rate: 'desc' }];
+            if (query.sortBy === 'rating')
+                orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
+            const [total, list] = await Promise.all([
+                database_1.prisma.astrologers.count({ where }),
+                database_1.prisma.astrologers.findMany({
+                    where,
+                    skip,
+                    take: limit,
+                    orderBy,
+                    select: {
+                        astrologer_id: true,
+                        display_name: true,
+                        gender: true,
+                        experience_years: true,
+                        qualification: true,
+                        about_me: true,
+                        profile_image: true,
+                        cover_image: true,
+                        chat_rate: true,
+                        call_rate: true,
+                        video_rate: true,
+                        avg_rating: true,
+                        total_reviews: true,
+                        total_consultations: true,
+                        is_verified: true,
+                        is_recommended: true,
+                        is_featured: true,
+                        response_time_minutes: true,
+                        waiting_list_count: true,
+                        profile_badges: true,
+                        is_online: true,
+                        is_busy: true,
+                        astrology_tradition: true,
+                        city: true,
+                        state: true,
+                        astrologer_specializations: {
+                            select: { specializations: true }
+                        },
+                        astrologer_languages: {
+                            select: { languages: true }
+                        }
+                    }
+                })
+            ]);
+            const ids = list.map(a => a.astrologer_id);
+            const [presenceMap, pricingMap] = ids.length > 0
+                ? await Promise.all([
+                    presence_service_1.presenceService.getEffectivePresenceMap(ids),
+                    pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
+                ])
+                : [new Map(), new Map()];
+            return {
+                astrologers: list.map(a => this.formatAstrologerCard(a, presenceMap.get(a.astrologer_id.toString()), pricingMap.get(a.astrologer_id.toString()))),
+                pagination: {
+                    total,
+                    page,
+                    limit,
+                    total_pages: Math.ceil(total / limit),
+                    totalPages: Math.ceil(total / limit)
+                }
             };
-        }
-        let orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
-        if (query.sortBy === 'experience')
-            orderBy = [{ is_featured: 'desc' }, { experience_years: 'desc' }];
-        if (query.sortBy === 'price_asc')
-            orderBy = [{ is_featured: 'desc' }, { chat_rate: 'asc' }];
-        if (query.sortBy === 'price_desc')
-            orderBy = [{ is_featured: 'desc' }, { chat_rate: 'desc' }];
-        if (query.sortBy === 'rating')
-            orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
-        const [total, list] = await Promise.all([
-            database_1.prisma.astrologers.count({ where }),
-            database_1.prisma.astrologers.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy,
+        });
+    }
+    async getPublicProfile(astrologerId) {
+        const cacheKey = `astrologers:public:profile:${astrologerId.toString()}`;
+        return cache_1.appCache.getOrSet(cacheKey, 20, async () => {
+            const astro = await database_1.prisma.astrologers.findFirst({
+                where: {
+                    astrologer_id: astrologerId,
+                    onboarding_status: 'APPROVED'
+                },
                 select: {
                     astrologer_id: true,
                     display_name: true,
@@ -1175,133 +1251,97 @@ class AstrologerService {
                         select: { languages: true }
                     }
                 }
-            })
-        ]);
-        const ids = list.map(a => a.astrologer_id);
-        const [presenceMap, pricingMap] = await Promise.all([
-            presence_service_1.presenceService.getEffectivePresenceMap(ids),
-            pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
-        ]);
-        return {
-            astrologers: list.map(a => this.formatAstrologerCard(a, presenceMap.get(a.astrologer_id.toString()), pricingMap.get(a.astrologer_id.toString()))),
-            pagination: {
-                total,
-                page,
-                limit,
-                total_pages: Math.ceil(total / limit),
-                totalPages: Math.ceil(total / limit)
+            });
+            if (!astro) {
+                throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
             }
-        };
-    }
-    async getPublicProfile(astrologerId) {
-        const astro = await database_1.prisma.astrologers.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
-            },
-            select: {
-                astrologer_id: true,
-                display_name: true,
-                gender: true,
-                experience_years: true,
-                qualification: true,
-                about_me: true,
-                profile_image: true,
-                cover_image: true,
-                chat_rate: true,
-                call_rate: true,
-                video_rate: true,
-                avg_rating: true,
-                total_reviews: true,
-                total_consultations: true,
-                is_verified: true,
-                is_recommended: true,
-                is_featured: true,
-                response_time_minutes: true,
-                waiting_list_count: true,
-                profile_badges: true,
-                is_online: true,
-                is_busy: true,
-                astrology_tradition: true,
-                city: true,
-                state: true,
-                astrologer_specializations: {
-                    select: { specializations: true }
-                },
-                astrologer_languages: {
-                    select: { languages: true }
-                }
-            }
+            const [presenceMap, pricingMap] = await Promise.all([
+                presence_service_1.presenceService.getEffectivePresenceMap([astro.astrologer_id]),
+                pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers([astro.astrologer_id])
+            ]);
+            return this.formatAstrologerCard(astro, presenceMap.get(astro.astrologer_id.toString()), pricingMap.get(astro.astrologer_id.toString()));
         });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
-        }
-        const [presenceMap, pricingMap] = await Promise.all([
-            presence_service_1.presenceService.getEffectivePresenceMap([astro.astrologer_id]),
-            pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers([astro.astrologer_id])
-        ]);
-        return this.formatAstrologerCard(astro, presenceMap.get(astro.astrologer_id.toString()), pricingMap.get(astro.astrologer_id.toString()));
     }
     async getPublicAvailability(astrologerId) {
-        const astro = await database_1.prisma.astrologers.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+        const cacheKey = `astrologers:public:availability:${astrologerId.toString()}`;
+        return cache_1.appCache.getOrSet(cacheKey, 60, async () => {
+            const [astro, slots, exceptions] = await Promise.all([
+                database_1.prisma.astrologers.findFirst({
+                    where: {
+                        astrologer_id: astrologerId,
+                        onboarding_status: 'APPROVED'
+                    },
+                    select: { astrologer_id: true, timezone: true }
+                }),
+                database_1.prisma.astrologer_availability.findMany({
+                    where: { astrologer_id: astrologerId, is_active: true },
+                    orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }]
+                }),
+                database_1.prisma.astrologer_availability_exceptions.findMany({
+                    where: {
+                        astrologer_id: astrologerId,
+                        exception_date: { gte: new Date() }
+                    },
+                    orderBy: { exception_date: 'asc' }
+                })
+            ]);
+            if (!astro) {
+                throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
             }
+            return {
+                astrologerId: Number(astrologerId),
+                timezone: astro.timezone,
+                weeklySlots: slots,
+                upcomingExceptions: exceptions
+            };
         });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
-        }
-        const slots = await database_1.prisma.astrologer_availability.findMany({
-            where: { astrologer_id: astrologerId, is_active: true },
-            orderBy: [{ day_of_week: 'asc' }, { start_time: 'asc' }]
-        });
-        const exceptions = await database_1.prisma.astrologer_availability_exceptions.findMany({
-            where: {
-                astrologer_id: astrologerId,
-                exception_date: { gte: new Date() }
-            },
-            orderBy: { exception_date: 'asc' }
-        });
-        return {
-            astrologerId,
-            timezone: astro.timezone,
-            weeklySlots: slots,
-            upcomingExceptions: exceptions
-        };
     }
     async getPublicGallery(astrologerId) {
-        const astro = await database_1.prisma.astrologers.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+        const cacheKey = `astrologers:public:gallery:${astrologerId.toString()}`;
+        return cache_1.appCache.getOrSet(cacheKey, 60, async () => {
+            const [astro, images] = await Promise.all([
+                database_1.prisma.astrologers.findFirst({
+                    where: {
+                        astrologer_id: astrologerId,
+                        onboarding_status: 'APPROVED'
+                    },
+                    select: { astrologer_id: true }
+                }),
+                database_1.prisma.astrologer_gallery.findMany({
+                    where: {
+                        astrologer_id: astrologerId,
+                        is_active: true
+                    },
+                    orderBy: [
+                        { display_order: 'asc' },
+                        { created_at: 'desc' }
+                    ],
+                    select: {
+                        id: true,
+                        image_url: true,
+                        caption: true,
+                        title: true,
+                        display_order: true,
+                        created_at: true
+                    }
+                })
+            ]);
+            if (!astro) {
+                throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
             }
+            return {
+                astrologer_id: Number(astrologerId),
+                total_images: images.length,
+                images: images.map(img => ({
+                    id: Number(img.id),
+                    image_url: img.image_url,
+                    caption: img.caption ?? null,
+                    title: img.title ?? null,
+                    display_order: img.display_order ?? 0,
+                    created_at: img.created_at
+                }))
+            };
         });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
-        }
-        const images = await database_1.prisma.astrologer_gallery.findMany({
-            where: {
-                astrologer_id: astrologerId,
-                is_active: true
-            },
-            orderBy: [
-                { display_order: 'asc' },
-                { created_at: 'desc' }
-            ]
-        });
-        return {
-            astrologer_id: Number(astrologerId),
-            total_images: images.length,
-            images: images.map(img => ({
-                id: Number(img.id),
-                image_url: img.image_url,
-                caption: img.caption ?? null,
-                title: img.title ?? null,
-                display_order: img.display_order ?? 0,
-                created_at: img.created_at
-            }))
-        };
     }
     // 10. ADMIN LIFECYCLE MANAGEMENT
     async adminListApplications(query) {

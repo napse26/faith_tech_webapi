@@ -38,11 +38,31 @@ export async function authenticate(
   try {
     const payload = sessionService.verifyAccessToken(token);
 
-    // Verify session is active in database (revocation check)
-    const session = await prisma.user_sessions.findUnique({
-      where: { id: payload.sid },
-      select: { id: true, revoked_at: true, expires_at: true }
-    });
+    const userId = BigInt(payload.sub);
+
+    // Parallelize session revocation check and user+roles lookup (cuts 1 full DB round-trip per auth request)
+    const [session, user] = await Promise.all([
+      prisma.user_sessions.findUnique({
+        where: { id: payload.sid },
+        select: { id: true, revoked_at: true, expires_at: true }
+      }),
+      prisma.users.findUnique({
+        where: { user_id: userId },
+        select: {
+          user_id: true,
+          mobile_no: true,
+          status: true,
+          is_active: true,
+          user_roles: {
+            select: {
+              roles: {
+                select: { role_name: true }
+              }
+            }
+          }
+        }
+      })
+    ]);
 
     if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
       next(new UnauthorizedError('Session has been revoked or expired', 'SESSION_REVOKED'));
@@ -54,18 +74,6 @@ export async function authenticate(
       where: { id: session.id },
       data: { last_active_at: new Date() }
     }).catch(() => {});
-
-    // Verify user in DB with their roles
-    const user = await prisma.users.findUnique({
-      where: { user_id: BigInt(payload.sub) },
-      include: {
-        user_roles: {
-          include: {
-            roles: true
-          }
-        }
-      }
-    });
 
     if (!user) {
       next(new UnauthorizedError('User account not found', 'USER_NOT_FOUND'));

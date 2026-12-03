@@ -17,10 +17,22 @@ import {
 } from './wallet.types';
 import { walletLedgerService } from './wallet-ledger.service';
 import { logger } from '../../common/utils/logger';
+import { appCache } from '../../common/utils/cache';
 
 export class WalletService {
   /**
+   * Helper: Invalidate cached balance/overview for a user after any wallet mutation.
+   */
+  private async invalidateWalletCache(userId: bigint): Promise<void> {
+    await Promise.all([
+      appCache.del(`wallet:balance:${userId.toString()}`),
+      appCache.del(`wallet:overview:${userId.toString()}`)
+    ]);
+  }
+
+  /**
    * Helper: Retrieves or creates a customer's primary wallet and ensures sub-accounts exist.
+   * Optimized: skips redundant second DB fetch when all 3 sub-accounts already exist (99.9% of requests).
    */
   async getOrCreateWallet(userId: bigint) {
     let wallet = await prisma.wallets.findUnique({
@@ -29,6 +41,8 @@ export class WalletService {
         wallet_accounts: true
       }
     });
+
+    let createdSubAccount = false;
 
     if (!wallet) {
       wallet = await prisma.wallets.create({
@@ -49,22 +63,26 @@ export class WalletService {
     const accountTypes: WalletAccountType[] = ['REAL', 'PROMOTIONAL', 'REFUND'];
     const existingTypes = new Set(wallet.wallet_accounts.map(a => a.account_type));
 
-    for (const type of accountTypes) {
-      if (!existingTypes.has(type)) {
-        const initialBal = type === 'REAL' ? Number(wallet.balance ?? 0) : 0;
-        await prisma.wallet_accounts.create({
-          data: {
-            wallet_id: wallet.wallet_id,
-            account_type: type,
-            balance: initialBal,
-            currency: 'INR',
-            status: 'ACTIVE'
-          }
-        });
-      }
+    const missingTypes = accountTypes.filter(type => !existingTypes.has(type));
+    if (missingTypes.length > 0) {
+      createdSubAccount = true;
+      await prisma.wallet_accounts.createMany({
+        data: missingTypes.map(type => ({
+          wallet_id: wallet!.wallet_id,
+          account_type: type,
+          balance: type === 'REAL' ? Number(wallet!.balance ?? 0) : 0,
+          currency: 'INR',
+          status: 'ACTIVE'
+        })),
+        skipDuplicates: true
+      });
     }
 
-    // Refresh wallet with sub-accounts
+    if (!createdSubAccount) {
+      return wallet;
+    }
+
+    // Refresh wallet with newly created sub-accounts
     return prisma.wallets.findUniqueOrThrow({
       where: { wallet_id: wallet.wallet_id },
       include: { wallet_accounts: true }
@@ -75,64 +93,85 @@ export class WalletService {
    * 1. GET /api/v1/wallet: Complete Wallet Overview
    */
   async getOverview(userId: bigint): Promise<WalletOverviewResponse> {
-    const wallet = await this.getOrCreateWallet(userId);
+    const cacheKey = `wallet:overview:${userId.toString()}`;
+    return appCache.getOrSet(cacheKey, 10, async () => {
+      const wallet = await this.getOrCreateWallet(userId);
 
-    const realAcc = wallet.wallet_accounts.find(a => a.account_type === 'REAL');
-    const promoAcc = wallet.wallet_accounts.find(a => a.account_type === 'PROMOTIONAL');
-    const refundAcc = wallet.wallet_accounts.find(a => a.account_type === 'REFUND');
+      const realAcc = wallet.wallet_accounts.find(a => a.account_type === 'REAL');
+      const promoAcc = wallet.wallet_accounts.find(a => a.account_type === 'PROMOTIONAL');
+      const refundAcc = wallet.wallet_accounts.find(a => a.account_type === 'REFUND');
 
-    const realBalance = Number(realAcc?.balance ?? 0);
-    const promoBalance = Number(promoAcc?.balance ?? 0);
-    const refundBalance = Number(refundAcc?.balance ?? 0);
+      const realBalance = Number(realAcc?.balance ?? 0);
+      const promoBalance = Number(promoAcc?.balance ?? 0);
+      const refundBalance = Number(refundAcc?.balance ?? 0);
 
-    const totalBalance = Number((realBalance + promoBalance + refundBalance).toFixed(2));
-    const heldBalance = Number(wallet.held_balance ?? 0);
-    const availableBalance = Number(Math.max(0, totalBalance - heldBalance).toFixed(2));
+      const totalBalance = Number((realBalance + promoBalance + refundBalance).toFixed(2));
+      const heldBalance = Number(wallet.held_balance ?? 0);
+      const availableBalance = Number(Math.max(0, totalBalance - heldBalance).toFixed(2));
 
-    const [activeHoldsCount, activeLotsCount] = await Promise.all([
-      prisma.wallet_holds.count({
-        where: { wallet_id: wallet.wallet_id, status: 'HELD' }
-      }),
-      prisma.wallet_credit_lots.count({
-        where: { wallet_id: wallet.wallet_id, status: 'ACTIVE' }
-      })
-    ]);
+      const [activeHoldsCount, activeLotsCount] = await Promise.all([
+        prisma.wallet_holds.count({
+          where: { wallet_id: wallet.wallet_id, status: 'HELD' }
+        }),
+        prisma.wallet_credit_lots.count({
+          where: { wallet_id: wallet.wallet_id, status: 'ACTIVE' }
+        })
+      ]);
 
-    return {
-      wallet_id: Number(wallet.wallet_id),
-      user_id: Number(wallet.user_id),
-      currency: wallet.currency || 'INR',
-      total_balance: totalBalance,
-      available_balance: availableBalance,
-      held_balance: heldBalance,
-      status: wallet.status || 'ACTIVE',
-      accounts: {
-        real: realBalance,
-        promotional: promoBalance,
-        refund: refundBalance
-      },
-      active_holds_count: activeHoldsCount,
-      active_credit_lots_count: activeLotsCount,
-      updated_at: wallet.updated_at ? wallet.updated_at.toISOString() : undefined
-    };
+      return {
+        wallet_id: Number(wallet.wallet_id),
+        user_id: Number(wallet.user_id),
+        currency: wallet.currency || 'INR',
+        total_balance: totalBalance,
+        available_balance: availableBalance,
+        held_balance: heldBalance,
+        status: wallet.status || 'ACTIVE',
+        accounts: {
+          real: realBalance,
+          promotional: promoBalance,
+          refund: refundBalance
+        },
+        active_holds_count: activeHoldsCount,
+        active_credit_lots_count: activeLotsCount,
+        updated_at: wallet.updated_at ? wallet.updated_at.toISOString() : undefined
+      };
+    });
   }
 
   /**
    * 2. GET /api/v1/wallet/balance: Available & Held Balance
+   * Optimized: single DB query (skips unused holds/credit-lots count queries) + short cache.
    */
   async getBalance(userId: bigint): Promise<WalletBalanceResponse> {
-    const overview = await this.getOverview(userId);
-    return {
-      currency: 'INR',
-      total_balance: overview.total_balance,
-      available_balance: overview.available_balance,
-      held_balance: overview.held_balance,
-      balance: overview.available_balance, // backward compatibility
-      userId: overview.user_id,
-      walletId: overview.wallet_id,
-      accounts: overview.accounts,
-      updatedAt: overview.updated_at
-    };
+    const cacheKey = `wallet:balance:${userId.toString()}`;
+    return appCache.getOrSet(cacheKey, 10, async () => {
+      const wallet = await this.getOrCreateWallet(userId);
+
+      const realBalance = Number(wallet.wallet_accounts.find(a => a.account_type === 'REAL')?.balance ?? 0);
+      const promoBalance = Number(wallet.wallet_accounts.find(a => a.account_type === 'PROMOTIONAL')?.balance ?? 0);
+      const refundBalance = Number(wallet.wallet_accounts.find(a => a.account_type === 'REFUND')?.balance ?? 0);
+
+      const totalBalance = Number((realBalance + promoBalance + refundBalance).toFixed(2));
+      const heldBalance = Number(wallet.held_balance ?? 0);
+      const availableBalance = Number(Math.max(0, totalBalance - heldBalance).toFixed(2));
+      const updatedAt = wallet.updated_at ? wallet.updated_at.toISOString() : undefined;
+
+      return {
+        currency: 'INR',
+        total_balance: totalBalance,
+        available_balance: availableBalance,
+        held_balance: heldBalance,
+        balance: availableBalance, // backward compatibility
+        userId: Number(wallet.user_id),
+        walletId: Number(wallet.wallet_id),
+        accounts: {
+          real: realBalance,
+          promotional: promoBalance,
+          refund: refundBalance
+        },
+        updatedAt
+      };
+    });
   }
 
   /**
@@ -346,6 +385,7 @@ export class WalletService {
       return mutationResult;
     });
 
+    await this.invalidateWalletCache(userId);
     return result;
   }
 
@@ -572,6 +612,7 @@ export class WalletService {
       return mutationResult;
     });
 
+    await this.invalidateWalletCache(userId);
     return result;
   }
 
@@ -819,6 +860,8 @@ export class WalletService {
       });
     });
 
+    await this.invalidateWalletCache(userId);
+
     return {
       hold_id: hold.hold_id,
       hold_reference: hold.hold_reference,
@@ -885,6 +928,8 @@ export class WalletService {
       });
     }
 
+    await this.invalidateWalletCache(userId);
+
     return {
       hold_reference: holdReference,
       original_hold_amount: originalHoldAmount,
@@ -933,6 +978,8 @@ export class WalletService {
       });
     });
 
+    await this.invalidateWalletCache(userId);
+
     return {
       hold_reference: holdReference,
       released_amount: holdAmount,
@@ -945,27 +992,29 @@ export class WalletService {
    * 13. GET /api/v1/wallet/limits: Wallet Limits & Policies
    */
   async getLimits() {
-    let limits = await prisma.wallet_limits.findFirst();
-    if (!limits) {
-      limits = await prisma.wallet_limits.create({
-        data: {
-          min_recharge_amount: 10,
-          max_recharge_amount: 100000,
-          max_wallet_balance: 200000,
-          daily_debit_limit: 50000,
-          consumption_priority: ['PROMOTIONAL', 'REFUND', 'REAL']
-        }
-      });
-    }
+    return appCache.getOrSet('wallet:public:limits', 60, async () => {
+      let limits = await prisma.wallet_limits.findFirst();
+      if (!limits) {
+        limits = await prisma.wallet_limits.create({
+          data: {
+            min_recharge_amount: 10,
+            max_recharge_amount: 100000,
+            max_wallet_balance: 200000,
+            daily_debit_limit: 50000,
+            consumption_priority: ['PROMOTIONAL', 'REFUND', 'REAL']
+          }
+        });
+      }
 
-    return {
-      min_recharge_amount: Number(limits.min_recharge_amount),
-      max_recharge_amount: Number(limits.max_recharge_amount),
-      max_wallet_balance: Number(limits.max_wallet_balance),
-      daily_debit_limit: Number(limits.daily_debit_limit),
-      consumption_priority: limits.consumption_priority,
-      currency: 'INR'
-    };
+      return {
+        min_recharge_amount: Number(limits.min_recharge_amount),
+        max_recharge_amount: Number(limits.max_recharge_amount),
+        max_wallet_balance: Number(limits.max_wallet_balance),
+        daily_debit_limit: Number(limits.daily_debit_limit),
+        consumption_priority: limits.consumption_priority,
+        currency: 'INR'
+      };
+    });
   }
 
   /**
@@ -999,22 +1048,24 @@ export class WalletService {
    * 15. GET /api/v1/wallet/recharge-plans: Active Plans
    */
   async getRechargePlans() {
-    const plans = await prisma.wallet_recharge_plans.findMany({
-      where: { is_active: true },
-      orderBy: { sort_order: 'asc' }
-    });
+    return appCache.getOrSet('wallet:public:recharge_plans', 60, async () => {
+      const plans = await prisma.wallet_recharge_plans.findMany({
+        where: { is_active: true },
+        orderBy: { sort_order: 'asc' }
+      });
 
-    return {
-      plans: plans.map(p => ({
-        plan_id: p.plan_id,
-        name: p.name,
-        recharge_amount: Number(p.recharge_amount),
-        bonus_amount: Number(p.bonus_amount),
-        bonus_type: p.bonus_type,
-        talktime_value: Number(p.talktime_value),
-        is_popular: !!p.is_popular
-      }))
-    };
+      return {
+        plans: plans.map(p => ({
+          plan_id: p.plan_id,
+          name: p.name,
+          recharge_amount: Number(p.recharge_amount),
+          bonus_amount: Number(p.bonus_amount),
+          bonus_type: p.bonus_type,
+          talktime_value: Number(p.talktime_value),
+          is_popular: !!p.is_popular
+        }))
+      };
+    });
   }
 
   /**
@@ -1565,6 +1616,8 @@ export class WalletService {
       where: { wallet_id: wallet.wallet_id },
       data: { status, updated_at: new Date() }
     });
+
+    await this.invalidateWalletCache(targetUserId);
 
     return {
       user_id: Number(targetUserId),
