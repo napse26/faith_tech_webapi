@@ -5,6 +5,8 @@ const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
 const wallet_ledger_service_1 = require("./wallet-ledger.service");
 const cache_1 = require("../../common/utils/cache");
+const env_1 = require("../../config/env");
+const razorpay_client_1 = require("../../integrations/razorpay/razorpay.client");
 class WalletService {
     /**
      * Helper: Invalidate cached balance/overview for a user after any wallet mutation.
@@ -952,6 +954,22 @@ class WalletService {
             throw new app_error_1.BadRequestError(`Maximum recharge amount is ₹${limits.max_recharge_amount}`, 'AMOUNT_EXCEEDS_MAXIMUM');
         }
         const orderId = `ORDER_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+        const paymentGateway = dto.paymentGateway || 'RAZORPAY';
+        let gatewayOrderId = `gw_${orderId}`;
+        if (paymentGateway === 'RAZORPAY' && (0, razorpay_client_1.isRazorpayConfigured)()) {
+            const razorpay = (0, razorpay_client_1.getRazorpayClient)();
+            const rzpOrder = await razorpay.orders.create({
+                amount: Math.round(amount * 100), // Razorpay expects integer paise
+                currency: dto.currency || 'INR',
+                receipt: orderId,
+                notes: {
+                    purpose: 'Wallet Recharge',
+                    userId: String(userId),
+                    planId: planId || ''
+                }
+            });
+            gatewayOrderId = rzpOrder.id;
+        }
         // Store in payment_orders
         const paymentOrder = await database_1.prisma.payment_orders.create({
             data: {
@@ -962,8 +980,8 @@ class WalletService {
                 amount,
                 currency: dto.currency || 'INR',
                 bonus_amount: bonusAmount,
-                payment_gateway: dto.paymentGateway || 'RAZORPAY',
-                gateway_order_id: `gw_${orderId}`,
+                payment_gateway: paymentGateway,
+                gateway_order_id: gatewayOrderId,
                 status: 'CREATED',
                 notes: {
                     purpose: 'Wallet Recharge',
@@ -975,6 +993,9 @@ class WalletService {
         return {
             order_id: paymentOrder.order_id,
             gateway_order_id: paymentOrder.gateway_order_id,
+            ...(paymentGateway === 'RAZORPAY' && (0, razorpay_client_1.isRazorpayConfigured)()
+                ? { key_id: env_1.env.RAZORPAY_KEY_ID, keyId: env_1.env.RAZORPAY_KEY_ID }
+                : {}),
             amount: Number(paymentOrder.amount),
             bonus_amount: Number(paymentOrder.bonus_amount),
             currency: paymentOrder.currency,
@@ -1074,6 +1095,15 @@ class WalletService {
         }
         if (paymentOrder.status && !['CREATED', 'PENDING', 'ATTEMPTED'].includes(paymentOrder.status)) {
             throw new app_error_1.ConflictError(`Payment order cannot be verified in status ${paymentOrder.status}`, 'INVALID_ORDER_STATUS');
+        }
+        // 2b. Cryptographically verify Razorpay Checkout HMAC-SHA256 signature when configured
+        if (paymentOrder.payment_gateway === 'RAZORPAY' &&
+            (0, razorpay_client_1.isRazorpayConfigured)() &&
+            !dto.skipSignatureCheck) {
+            const rzpOrderId = paymentOrder.gateway_order_id || rawOrderId;
+            if (!signature || !(0, razorpay_client_1.verifyRazorpayPaymentSignature)(rzpOrderId, paymentId, signature)) {
+                throw new app_error_1.BadRequestError('Invalid Razorpay payment signature', 'INVALID_PAYMENT_SIGNATURE');
+            }
         }
         // 3. Guard against reusing an idempotencyKey from a different order
         if (clientIdempotencyKey) {

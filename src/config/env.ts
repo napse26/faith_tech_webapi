@@ -71,6 +71,10 @@ const envSchema = z.object({
   MSG91_AUTH_KEY: z.string().optional().default(''),
   MSG91_TEMPLATE_ID: z.string().optional().default(''),
 
+  RAZORPAY_KEY_ID: z.string().optional().default(''),
+  RAZORPAY_KEY_SECRET: z.string().optional().default(''),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 

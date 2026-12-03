@@ -76,7 +76,12 @@ function createApp() {
             : true,
         credentials: true
     }));
-    app.use(express_1.default.json({ limit: '1mb' }));
+    app.use(express_1.default.json({
+        limit: '1mb',
+        verify: (req, _res, buf) => {
+            req.rawBody = buf;
+        }
+    }));
     app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
     // Request correlation / trace ID & gzip JSON response compression
     app.use(request_id_1.requestIdMiddleware);

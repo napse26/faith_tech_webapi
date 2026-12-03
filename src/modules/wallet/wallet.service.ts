@@ -18,6 +18,12 @@ import {
 import { walletLedgerService } from './wallet-ledger.service';
 import { logger } from '../../common/utils/logger';
 import { appCache } from '../../common/utils/cache';
+import { env } from '../../config/env';
+import {
+  getRazorpayClient,
+  isRazorpayConfigured,
+  verifyRazorpayPaymentSignature
+} from '../../integrations/razorpay/razorpay.client';
 
 export class WalletService {
   /**
@@ -1112,6 +1118,23 @@ export class WalletService {
     }
 
     const orderId = `ORDER_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const paymentGateway = dto.paymentGateway || 'RAZORPAY';
+    let gatewayOrderId = `gw_${orderId}`;
+
+    if (paymentGateway === 'RAZORPAY' && isRazorpayConfigured()) {
+      const razorpay = getRazorpayClient();
+      const rzpOrder = await razorpay.orders.create({
+        amount: Math.round(amount * 100), // Razorpay expects integer paise
+        currency: dto.currency || 'INR',
+        receipt: orderId,
+        notes: {
+          purpose: 'Wallet Recharge',
+          userId: String(userId),
+          planId: planId || ''
+        }
+      });
+      gatewayOrderId = rzpOrder.id;
+    }
 
     // Store in payment_orders
     const paymentOrder = await prisma.payment_orders.create({
@@ -1123,8 +1146,8 @@ export class WalletService {
         amount,
         currency: dto.currency || 'INR',
         bonus_amount: bonusAmount,
-        payment_gateway: dto.paymentGateway || 'RAZORPAY',
-        gateway_order_id: `gw_${orderId}`,
+        payment_gateway: paymentGateway,
+        gateway_order_id: gatewayOrderId,
         status: 'CREATED',
         notes: {
           purpose: 'Wallet Recharge',
@@ -1137,6 +1160,9 @@ export class WalletService {
     return {
       order_id: paymentOrder.order_id,
       gateway_order_id: paymentOrder.gateway_order_id,
+      ...(paymentGateway === 'RAZORPAY' && isRazorpayConfigured()
+        ? { key_id: env.RAZORPAY_KEY_ID, keyId: env.RAZORPAY_KEY_ID }
+        : {}),
       amount: Number(paymentOrder.amount),
       bonus_amount: Number(paymentOrder.bonus_amount),
       currency: paymentOrder.currency,
@@ -1271,6 +1297,21 @@ export class WalletService {
         `Payment order cannot be verified in status ${paymentOrder.status}`,
         'INVALID_ORDER_STATUS'
       );
+    }
+
+    // 2b. Cryptographically verify Razorpay Checkout HMAC-SHA256 signature when configured
+    if (
+      paymentOrder.payment_gateway === 'RAZORPAY' &&
+      isRazorpayConfigured() &&
+      !dto.skipSignatureCheck
+    ) {
+      const rzpOrderId = paymentOrder.gateway_order_id || rawOrderId;
+      if (!signature || !verifyRazorpayPaymentSignature(rzpOrderId, paymentId, signature)) {
+        throw new BadRequestError(
+          'Invalid Razorpay payment signature',
+          'INVALID_PAYMENT_SIGNATURE'
+        );
+      }
     }
 
     // 3. Guard against reusing an idempotencyKey from a different order

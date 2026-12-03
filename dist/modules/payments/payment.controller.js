@@ -7,6 +7,8 @@ const api_response_1 = require("../../common/types/api-response");
 const app_error_1 = require("../../common/errors/app-error");
 const logger_1 = require("../../common/utils/logger");
 const refund_service_1 = require("../refunds/services/refund.service");
+const env_1 = require("../../config/env");
+const razorpay_client_1 = require("../../integrations/razorpay/razorpay.client");
 function isAdminRequest(req) {
     const roles = req.user?.roles || (req.user?.role ? [req.user.role] : []);
     return roles.some((r) => ['ADMIN', 'SUPER_ADMIN'].includes(r.toUpperCase()));
@@ -138,6 +140,16 @@ class PaymentController {
     async handleWebhook(req, res, next) {
         try {
             const provider = req.params.provider;
+            // Verify Razorpay webhook HMAC-SHA256 signature when RAZORPAY_WEBHOOK_SECRET is configured
+            if (provider.toLowerCase() === 'razorpay' && env_1.env.RAZORPAY_WEBHOOK_SECRET) {
+                const signatureHeader = String(req.headers['x-razorpay-signature'] || '');
+                const rawBody = req.rawBody || JSON.stringify(req.body || {});
+                if (!(0, razorpay_client_1.verifyRazorpayWebhookSignature)(rawBody, signatureHeader)) {
+                    logger_1.logger.warn({ provider }, 'Rejected Razorpay webhook due to invalid signature');
+                    res.status(400).json((0, api_response_1.createErrorResponse)('Invalid webhook signature', [{ code: 'INVALID_WEBHOOK_SIGNATURE', message: 'Razorpay webhook signature mismatch' }], req.traceId));
+                    return;
+                }
+            }
             const eventId = req.headers['x-razorpay-event-id'] ||
                 req.body?.event_id ||
                 `wh_${provider}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -208,7 +220,8 @@ class PaymentController {
                         orderId: order.order_id,
                         paymentId: String(paymentId),
                         amount: amountRupees > 0 ? amountRupees : undefined,
-                        idempotencyKey: `wh:${eventId}`
+                        idempotencyKey: `wh:${eventId}`,
+                        skipSignatureCheck: true
                     });
                 }
             }

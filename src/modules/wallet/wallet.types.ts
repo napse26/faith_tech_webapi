@@ -102,6 +102,8 @@ export interface VerifyTopupDto {
   amount?: number;
   idempotencyKey?: string;
   idempotency_key?: string;
+  /** Internal flag set only by cryptographically verified gateway webhooks. */
+  skipSignatureCheck?: boolean;
 }
 
 export interface CreateHoldDto {

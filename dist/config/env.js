@@ -71,6 +71,9 @@ const envSchema = zod_1.z.object({
     SMS_SENDER_ID: zod_1.z.string().default('DHARMA'),
     MSG91_AUTH_KEY: zod_1.z.string().optional().default(''),
     MSG91_TEMPLATE_ID: zod_1.z.string().optional().default(''),
+    RAZORPAY_KEY_ID: zod_1.z.string().optional().default(''),
+    RAZORPAY_KEY_SECRET: zod_1.z.string().optional().default(''),
+    RAZORPAY_WEBHOOK_SECRET: zod_1.z.string().optional().default(''),
     LOG_LEVEL: zod_1.z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 const parsedEnv = envSchema.safeParse(process.env);

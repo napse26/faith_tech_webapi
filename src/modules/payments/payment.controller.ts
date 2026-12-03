@@ -1,10 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { walletService } from '../wallet/wallet.service';
 import { prisma } from '../../config/database';
-import { createSuccessResponse } from '../../common/types/api-response';
+import { createSuccessResponse, createErrorResponse } from '../../common/types/api-response';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
 import { refundService } from '../refunds/services/refund.service';
+import { env } from '../../config/env';
+import { verifyRazorpayWebhookSignature } from '../../integrations/razorpay/razorpay.client';
 
 function isAdminRequest(req: Request): boolean {
   const roles = req.user?.roles || (req.user?.role ? [req.user.role] : []);
@@ -171,6 +173,24 @@ export class PaymentController {
   async handleWebhook(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const provider = req.params.provider as string;
+
+      // Verify Razorpay webhook HMAC-SHA256 signature when RAZORPAY_WEBHOOK_SECRET is configured
+      if (provider.toLowerCase() === 'razorpay' && env.RAZORPAY_WEBHOOK_SECRET) {
+        const signatureHeader = String(req.headers['x-razorpay-signature'] || '');
+        const rawBody = (req as Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
+        if (!verifyRazorpayWebhookSignature(rawBody, signatureHeader)) {
+          logger.warn({ provider }, 'Rejected Razorpay webhook due to invalid signature');
+          res.status(400).json(
+            createErrorResponse(
+              'Invalid webhook signature',
+              [{ code: 'INVALID_WEBHOOK_SIGNATURE', message: 'Razorpay webhook signature mismatch' }],
+              req.traceId
+            )
+          );
+          return;
+        }
+      }
+
       const eventId =
         req.headers['x-razorpay-event-id'] ||
         req.body?.event_id ||
@@ -265,7 +285,8 @@ export class PaymentController {
             orderId: order.order_id,
             paymentId: String(paymentId),
             amount: amountRupees > 0 ? amountRupees : undefined,
-            idempotencyKey: `wh:${eventId}`
+            idempotencyKey: `wh:${eventId}`,
+            skipSignatureCheck: true
           });
         }
       }
