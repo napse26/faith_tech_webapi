@@ -52,8 +52,16 @@ exports.rescheduleBookingSchema = zod_1.z.object({
     newSlotId: zod_1.z.string().uuid(),
     reason: zod_1.z.string().max(500).optional()
 });
-exports.cancelBookingSchema = zod_1.z.object({
-    reason: zod_1.z.string().min(3).max(500)
+exports.cancelBookingSchema = zod_1.z
+    .object({
+    reason: zod_1.z.string().min(3).max(500).optional(),
+    cancellationReason: zod_1.z.string().min(3).max(500).optional(),
+    refundMethod: zod_1.z.enum(['BANK_ACCOUNT', 'WALLET']).optional(),
+    idempotencyKey: zod_1.z.string().max(150).optional()
+})
+    .refine((d) => Boolean(d.reason || d.cancellationReason), {
+    message: 'Cancellation reason is required',
+    path: ['reason']
 });
 exports.simulatePaymentSchema = zod_1.z.object({
     paymentMethod: zod_1.z.string().default('UPI'),

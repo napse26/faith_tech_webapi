@@ -1,0 +1,163 @@
+{
+  "info": {
+    "name": "FaithTech Configurable Bank & Wallet Refund API",
+    "description": "Postman collection for Admin Refund Configuration, Customer Refund Eligibility, Booking Cancellation Refunds, Gateway Webhooks, and Admin Refund Management.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "customerToken", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "bookingId", "value": "" },
+    { "key": "refundId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "A. Admin Refund Configuration",
+      "item": [
+        {
+          "name": "1. Get Refund Configuration",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/refunds/configuration"
+          }
+        },
+        {
+          "name": "2. Update Refund Configuration",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"bankRefund\": { \"enabled\": true, \"minimumAmount\": 100, \"maximumAmount\": 10000, \"maximumPolicy\": \"ADMIN_REVIEW\" },\n  \"walletRefund\": { \"enabled\": true, \"minimumAmount\": 10, \"maximumAmount\": 20000, \"maximumPolicy\": \"ADMIN_REVIEW\" },\n  \"remarks\": \"Updated refund policy\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/refunds/configuration"
+          }
+        },
+        {
+          "name": "3. Refund Configuration History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/refunds/configuration/history?page=1&limit=20"
+          }
+        }
+      ]
+    },
+    {
+      "name": "B. Customer Eligibility & Cancellation",
+      "item": [
+        {
+          "name": "1. Check Refund Eligibility",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/api/v1/refunds/eligibility/{{bookingId}}"
+          }
+        },
+        {
+          "name": "2. Cancel Booking with WALLET Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"cancellationReason\": \"Personal reason\",\n  \"refundMethod\": \"WALLET\"\n}" },
+            "url": "{{baseUrl}}/api/v1/bookings/{{bookingId}}/cancel"
+          }
+        },
+        {
+          "name": "3. Cancel Booking with BANK_ACCOUNT Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"cancellationReason\": \"Schedule changed\",\n  \"refundMethod\": \"BANK_ACCOUNT\"\n}" },
+            "url": "{{baseUrl}}/api/v1/bookings/{{bookingId}}/cancel"
+          }
+        }
+      ]
+    },
+    {
+      "name": "C. Admin Refund Management",
+      "item": [
+        {
+          "name": "1. List All Refunds",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/refunds?page=1&limit=20"
+          }
+        },
+        {
+          "name": "2. Refund Summary",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/refunds/summary"
+          }
+        },
+        {
+          "name": "3. Refund Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/v1/admin/refunds/{{refundId}}"
+          }
+        },
+        {
+          "name": "4. Approve Manual-Review Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"remarks\": \"Verified and approved\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/refunds/{{refundId}}/approve"
+          }
+        },
+        {
+          "name": "5. Reject Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"rejectionReason\": \"Service already delivered\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/refunds/{{refundId}}/reject"
+          }
+        },
+        {
+          "name": "6. Retry Failed Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"fallbackToWallet\": false,\n  \"remarks\": \"Retrying gateway refund\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/refunds/{{refundId}}/retry"
+          }
+        },
+        {
+          "name": "7. Settle Remaining Refund Balance",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"amount\": 5000,\n  \"method\": \"WALLET\",\n  \"remarks\": \"Settling remaining split balance\"\n}" },
+            "url": "{{baseUrl}}/api/v1/admin/refunds/{{refundId}}/settle"
+          }
+        }
+      ]
+    }
+  ]
+}

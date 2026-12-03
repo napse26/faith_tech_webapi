@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { refundService } from '../refunds/services/refund.service';
 import {
   GenerateQuoteDto,
   CreateBookingDto,
@@ -1368,6 +1369,8 @@ export class PoojaService {
     }
 
     const txId = dto.transactionId ?? `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const priceObj = booking.price_snapshot as any;
+    const paidAmount = Number(priceObj?.totalPrice ?? 0);
 
     await prisma.$transaction(async (tx) => {
       await tx.pooja_bookings.update({
@@ -1377,6 +1380,19 @@ export class PoojaService {
           updated_at: new Date()
         }
       });
+
+      if (paidAmount > 0) {
+        await tx.payment_transactions.create({
+          data: {
+            user_id: userId,
+            gateway_order_id: booking.booking_number,
+            gateway_payment_id: txId,
+            amount: paidAmount,
+            payment_status: 'SUCCESS',
+            payment_method: dto.paymentMethod ?? 'UPI'
+          }
+        });
+      }
 
       await tx.pooja_booking_audit.create({
         data: {
@@ -1401,103 +1417,12 @@ export class PoojaService {
   }
 
   async cancelBooking(userId: bigint, bookingId: string, dto: CancelBookingDto) {
-    const booking = await prisma.pooja_bookings.findUnique({
-      where: { booking_id: bookingId },
-      include: {
-        poojas: true,
-        pooja_slots: true
-      }
+    return refundService.cancelBookingWithRefund(userId, bookingId, {
+      cancellationReason: dto.cancellationReason || dto.reason,
+      reason: dto.reason || dto.cancellationReason,
+      refundMethod: dto.refundMethod,
+      idempotencyKey: dto.idempotencyKey
     });
-
-    if (!booking) {
-      throw new NotFoundError('Booking not found', 'BOOKING_NOT_FOUND');
-    }
-
-    if (booking.user_id !== userId) {
-      throw new ForbiddenError('Unauthorized access to booking', 'FORBIDDEN');
-    }
-
-    if (booking.status === 'CANCELLED' || booking.status === 'COMPLETED' || booking.status === 'REFUNDED') {
-      throw new BadRequestError(`Cannot cancel booking in status ${booking.status}`, 'CANNOT_CANCEL');
-    }
-
-    // Determine cutoff hours
-    const cutoffHours = booking.poojas.cancellation_cutoff_hours ?? 24;
-    let slotDateTime: Date;
-    if (booking.pooja_slots) {
-      slotDateTime = new Date(`${booking.pooja_slots.slot_date.toISOString().split('T')[0]}T${booking.pooja_slots.start_time}`);
-    } else if (booking.scheduled_date) {
-      const timePart = booking.scheduled_time?.slice(0, 5) || '10:00';
-      slotDateTime = new Date(`${booking.scheduled_date.toISOString().split('T')[0]}T${timePart}`);
-    } else {
-      slotDateTime = new Date(Date.now() + 48 * 3600 * 1000);
-    }
-    const hoursUntilSlot = (slotDateTime.getTime() - Date.now()) / (1000 * 60 * 60);
-
-    const priceObj = booking.price_snapshot as any;
-    const totalPrice = Number(priceObj?.totalPrice ?? 0);
-
-    let cancellationFee = 0;
-    let refundAmount = totalPrice;
-
-    // If within cutoff, apply partial cancellation penalty
-    if (hoursUntilSlot < cutoffHours) {
-      cancellationFee = totalPrice * 0.25; // 25% late fee
-      refundAmount = totalPrice - cancellationFee;
-    }
-
-    await prisma.$transaction(async (tx) => {
-      if (booking.slot_id) {
-        // Reopen capacity on the slot
-        const currentSlot = await tx.pooja_slots.findUnique({
-          where: { slot_id: booking.slot_id }
-        });
-
-        if (currentSlot) {
-          const newBookedCount = Math.max(0, (currentSlot.booked_count ?? 1) - 1);
-          await tx.pooja_slots.update({
-            where: { slot_id: booking.slot_id },
-            data: {
-              booked_count: newBookedCount,
-              status: 'AVAILABLE'
-            }
-          });
-        }
-      }
-
-      await tx.pooja_bookings.update({
-        where: { booking_id: bookingId },
-        data: {
-          status: 'CANCELLED',
-          cancellation_reason: dto.reason,
-          cancellation_fee: cancellationFee,
-          refund_amount: refundAmount,
-          refund_status: refundAmount > 0 ? 'PENDING' : 'NONE',
-          updated_at: new Date()
-        }
-      });
-
-      await tx.pooja_booking_audit.create({
-        data: {
-          booking_id: bookingId,
-          from_status: booking.status,
-          to_status: 'CANCELLED',
-          actor_id: userId,
-          actor_role: 'CUSTOMER',
-          reason: dto.reason,
-          metadata: { cancellationFee, refundAmount, hoursUntilSlot }
-        }
-      });
-    });
-
-    return {
-      bookingId,
-      status: 'CANCELLED',
-      cancellationFee,
-      refundAmount,
-      refundStatus: refundAmount > 0 ? 'PENDING' : 'NONE',
-      message: 'Booking cancelled successfully'
-    };
   }
 
   async rescheduleBooking(userId: bigint, bookingId: string, dto: RescheduleBookingDto) {

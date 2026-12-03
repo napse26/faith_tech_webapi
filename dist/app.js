@@ -41,6 +41,9 @@ const admin_presence_routes_1 = require("./modules/astrologer-presence/routes/ad
 const astrologer_pricing_routes_1 = require("./modules/astrologer-pricing/routes/astrologer-pricing.routes");
 const admin_pricing_routes_1 = require("./modules/astrologer-pricing/routes/admin-pricing.routes");
 const customer_pricing_routes_1 = require("./modules/astrologer-pricing/routes/customer-pricing.routes");
+const refund_routes_1 = require("./modules/refunds/routes/refund.routes");
+const booking_cancel_routes_1 = require("./modules/refunds/routes/booking-cancel.routes");
+const admin_refund_routes_1 = require("./modules/refunds/routes/admin-refund.routes");
 const env_1 = require("./config/env");
 const redis_1 = require("./config/redis");
 // Ensure BigInt values serialize cleanly to JSON
@@ -152,6 +155,9 @@ function createApp() {
     app.use('/api/v1/admin/astrologers', admin_astrologer_routes_1.adminAstrologerRoutes);
     app.use('/api/v1/poojas', pooja_routes_1.poojaRoutes);
     app.use('/api/v1/pooja-bookings', pooja_booking_routes_1.poojaBookingRoutes);
+    app.use('/api/v1/bookings', booking_cancel_routes_1.bookingCancelRoutes);
+    app.use('/api/v1/refunds', refund_routes_1.refundRoutes);
+    app.use('/api/v1/admin/refunds', admin_refund_routes_1.adminRefundRoutes);
     app.use('/api/v1/admin/poojas', admin_pooja_routes_1.adminPoojaRoutes);
     app.use('/api/v1/admin/pooja-bookings', admin_pooja_booking_routes_1.adminPoojaBookingRoutes);
     app.use('/api/v1', review_routes_1.reviewRoutes);

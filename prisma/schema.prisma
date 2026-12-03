@@ -530,15 +530,16 @@ model otp_verification {
 }
 
 model payment_transactions {
-  payment_transaction_id BigInt    @id @default(autoincrement())
-  user_id                BigInt
-  gateway_order_id       String?   @db.VarChar(200)
-  gateway_payment_id     String?   @db.VarChar(200)
-  amount                 Decimal   @db.Decimal(18, 2)
-  payment_status         String    @db.VarChar(20)
-  payment_method         String?   @db.VarChar(50)
-  created_on             DateTime? @default(now()) @db.Timestamptz(6)
-  users                  users     @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  payment_transaction_id  BigInt                    @id @default(autoincrement())
+  user_id                 BigInt
+  gateway_order_id        String?                   @db.VarChar(200)
+  gateway_payment_id      String?                   @db.VarChar(200)
+  amount                  Decimal                   @db.Decimal(18, 2)
+  payment_status          String                    @db.VarChar(20)
+  payment_method          String?                   @db.VarChar(50)
+  created_on              DateTime?                 @default(now()) @db.Timestamptz(6)
+  users                   users                     @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  booking_refund_requests booking_refund_requests[]
 }
 
 model pooja_addons {
@@ -1102,6 +1103,11 @@ model users {
   pricing_requests_made                                astrologer_pricing_requests[]       @relation("pricing_request_maker")
   pricing_requests_checked                             astrologer_pricing_requests[]       @relation("pricing_request_checker")
   pricing_history_changes                              astrologer_pricing_history[]
+  refund_configurations_updated                        refund_configurations[]
+  refund_configuration_history                         refund_configuration_history[]
+  booking_refund_requests_customer                     booking_refund_requests[]           @relation("booking_refund_customer")
+  booking_refund_requests_approver                     booking_refund_requests[]           @relation("booking_refund_approver")
+  refund_audit_logs                                    refund_audit_logs[]
 }
 
 model wallet_transactions {
@@ -1667,4 +1673,121 @@ model astrologer_pricing_history {
   @@index([changed_by_user_id], map: "idx_aph_changed_by")
   @@index([created_at(sort: Desc)], map: "idx_aph_created_at")
   @@index([request_id], map: "idx_aph_request_id")
+}
+
+enum RefundMethod {
+  BANK_ACCOUNT
+  WALLET
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  PARTIALLY_SUCCESS
+  FAILED
+  REJECTED
+  CANCELLED
+}
+
+enum RefundMaximumPolicy {
+  REJECT_METHOD
+  SPLIT_REFUND
+  ADMIN_REVIEW
+}
+
+model refund_configurations {
+  id                           String                         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bank_refund_enabled          Boolean                        @default(true)
+  bank_minimum_amount          Decimal                        @default(100) @db.Decimal(12, 2)
+  bank_maximum_amount          Decimal                        @default(10000) @db.Decimal(12, 2)
+  bank_processing_mode         String                         @default("GATEWAY_ORIGINAL_SOURCE") @db.VarChar(50)
+  bank_processing_days         Int                            @default(5)
+  wallet_refund_enabled        Boolean                        @default(true)
+  wallet_minimum_amount        Decimal                        @default(10) @db.Decimal(12, 2)
+  wallet_maximum_amount        Decimal                        @default(20000) @db.Decimal(12, 2)
+  wallet_processing_mode       String                         @default("INSTANT_WALLET_CREDIT") @db.VarChar(50)
+  bank_maximum_policy          RefundMaximumPolicy            @default(ADMIN_REVIEW)
+  wallet_maximum_policy        RefundMaximumPolicy            @default(ADMIN_REVIEW)
+  currency                     String                         @default("INR") @db.VarChar(3)
+  is_active                    Boolean                        @default(true)
+  updated_by                   BigInt?
+  created_at                   DateTime                       @default(now()) @db.Timestamptz(6)
+  updated_at                   DateTime                       @default(now()) @db.Timestamptz(6)
+  updater                      users?                         @relation(fields: [updated_by], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
+  refund_configuration_history refund_configuration_history[]
+}
+
+model refund_configuration_history {
+  id                     String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  configuration_id       String                @db.Uuid
+  previous_configuration Json?
+  new_configuration      Json
+  changed_by             BigInt
+  remarks                String?               @db.VarChar(500)
+  created_at             DateTime              @default(now()) @db.Timestamptz(6)
+  refund_configurations  refund_configurations @relation(fields: [configuration_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  changer                users                 @relation(fields: [changed_by], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([configuration_id], map: "idx_rch_config_id")
+  @@index([created_at(sort: Desc)], map: "idx_rch_created_at")
+}
+
+model booking_refund_requests {
+  id                        String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customer_id               BigInt
+  booking_id                String                @db.VarChar(100)
+  booking_type              String                @default("POOJA_BOOKING") @db.VarChar(30)
+  payment_id                String?               @db.VarChar(200)
+  payment_transaction_id    BigInt?
+  refund_method             RefundMethod
+  requested_amount          Decimal               @db.Decimal(18, 2)
+  eligible_refund_amount    Decimal               @db.Decimal(18, 2)
+  processed_amount          Decimal               @default(0) @db.Decimal(18, 2)
+  remaining_amount          Decimal               @default(0) @db.Decimal(18, 2)
+  currency                  String                @default("INR") @db.VarChar(3)
+  status                    RefundStatus          @default(PENDING)
+  refund_reason             String?               @db.VarChar(500)
+  calculation_snapshot      Json?
+  payment_gateway_refund_id String?               @db.VarChar(200)
+  wallet_transaction_id     BigInt?
+  approved_by               BigInt?
+  approved_at               DateTime?             @db.Timestamptz(6)
+  processed_at              DateTime?             @db.Timestamptz(6)
+  failure_reason            String?               @db.VarChar(500)
+  rejection_reason          String?               @db.VarChar(500)
+  retry_count               Int                   @default(0)
+  idempotency_key           String                @unique @db.VarChar(150)
+  created_at                DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime              @default(now()) @db.Timestamptz(6)
+  customer                  users                 @relation("booking_refund_customer", fields: [customer_id], references: [user_id], onDelete: Restrict, onUpdate: NoAction)
+  approver                  users?                @relation("booking_refund_approver", fields: [approved_by], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
+  payment_transactions      payment_transactions? @relation(fields: [payment_transaction_id], references: [payment_transaction_id], onDelete: SetNull, onUpdate: NoAction)
+  refund_audit_logs         refund_audit_logs[]
+
+  @@index([customer_id], map: "idx_brr_customer")
+  @@index([booking_id], map: "idx_brr_booking")
+  @@index([status], map: "idx_brr_status")
+  @@index([refund_method], map: "idx_brr_method")
+  @@index([created_at(sort: Desc)], map: "idx_brr_created_at")
+}
+
+model refund_audit_logs {
+  id                      String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  refund_request_id       String                  @db.Uuid
+  previous_status         RefundStatus?
+  new_status              RefundStatus
+  action                  String                  @db.VarChar(50)
+  actor_user_id           BigInt?
+  actor_role              String                  @default("SYSTEM") @db.VarChar(30)
+  amount                  Decimal?                @db.Decimal(18, 2)
+  reference_id            String?                 @db.VarChar(200)
+  remarks                 String?                 @db.VarChar(500)
+  metadata                Json?
+  created_at              DateTime                @default(now()) @db.Timestamptz(6)
+  booking_refund_requests booking_refund_requests @relation(fields: [refund_request_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor                   users?                  @relation(fields: [actor_user_id], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([refund_request_id], map: "idx_ral_refund_id")
+  @@index([created_at(sort: Desc)], map: "idx_ral_created_at")
 }

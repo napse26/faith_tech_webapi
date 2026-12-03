@@ -35,6 +35,9 @@ import { adminPresenceRoutes } from './modules/astrologer-presence/routes/admin-
 import { astrologerPricingRoutes } from './modules/astrologer-pricing/routes/astrologer-pricing.routes';
 import { adminPricingRoutes } from './modules/astrologer-pricing/routes/admin-pricing.routes';
 import { customerPricingRoutes } from './modules/astrologer-pricing/routes/customer-pricing.routes';
+import { refundRoutes } from './modules/refunds/routes/refund.routes';
+import { bookingCancelRoutes } from './modules/refunds/routes/booking-cancel.routes';
+import { adminRefundRoutes } from './modules/refunds/routes/admin-refund.routes';
 import { env } from './config/env';
 import { isRedisAvailable } from './config/redis';
 
@@ -187,6 +190,9 @@ export function createApp(): Express {
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);
   app.use('/api/v1/poojas', poojaRoutes);
   app.use('/api/v1/pooja-bookings', poojaBookingRoutes);
+  app.use('/api/v1/bookings', bookingCancelRoutes);
+  app.use('/api/v1/refunds', refundRoutes);
+  app.use('/api/v1/admin/refunds', adminRefundRoutes);
   app.use('/api/v1/admin/poojas', adminPoojaRoutes);
   app.use('/api/v1/admin/pooja-bookings', adminPoojaBookingRoutes);
   app.use('/api/v1', reviewRoutes);

@@ -57,9 +57,17 @@ export const rescheduleBookingSchema = z.object({
   reason: z.string().max(500).optional()
 });
 
-export const cancelBookingSchema = z.object({
-  reason: z.string().min(3).max(500)
-});
+export const cancelBookingSchema = z
+  .object({
+    reason: z.string().min(3).max(500).optional(),
+    cancellationReason: z.string().min(3).max(500).optional(),
+    refundMethod: z.enum(['BANK_ACCOUNT', 'WALLET']).optional(),
+    idempotencyKey: z.string().max(150).optional()
+  })
+  .refine((d) => Boolean(d.reason || d.cancellationReason), {
+    message: 'Cancellation reason is required',
+    path: ['reason']
+  });
 
 export const simulatePaymentSchema = z.object({
   paymentMethod: z.string().default('UPI'),

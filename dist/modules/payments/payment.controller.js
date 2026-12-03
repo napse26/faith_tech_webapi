@@ -6,6 +6,7 @@ const database_1 = require("../../config/database");
 const api_response_1 = require("../../common/types/api-response");
 const app_error_1 = require("../../common/errors/app-error");
 const logger_1 = require("../../common/utils/logger");
+const refund_service_1 = require("../refunds/services/refund.service");
 class PaymentController {
     /**
      * POST /api/v1/payments/orders: Create payment order
@@ -139,6 +140,28 @@ class PaymentController {
                     status: 'PROCESSED'
                 }
             });
+            // Route refund webhooks (refund.processed / refund.succeeded / refund.failed) idempotently
+            if (String(eventType).toLowerCase().startsWith('refund.')) {
+                const refundEntity = req.body?.payload?.refund?.entity || req.body?.data || req.body;
+                const gatewayRefundId = refundEntity?.id || refundEntity?.refund_id || req.body?.paymentGatewayRefundId;
+                const amountPaise = refundEntity?.amount || 0;
+                const amountRupees = amountPaise > 0
+                    ? amountPaise / 100
+                    : req.body?.amountRupees
+                        ? Number(req.body.amountRupees)
+                        : undefined;
+                const failureReason = refundEntity?.error_description || req.body?.failureReason;
+                if (gatewayRefundId) {
+                    const refundHookResult = await refund_service_1.refundService.handleGatewayRefundWebhook({
+                        gatewayRefundId: String(gatewayRefundId),
+                        eventType: String(eventType),
+                        amountRupees,
+                        failureReason
+                    });
+                    res.status(200).json((0, api_response_1.createSuccessResponse)({ received: true, status: 'PROCESSED', refundWebhook: refundHookResult }, 'Refund webhook processed successfully', req.traceId));
+                    return;
+                }
+            }
             // Extract payment details if capture event
             const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;
             const orderId = payloadData?.order_id || payloadData?.notes?.orderId || req.body?.order_id;

@@ -20,7 +20,8 @@ export interface WalletMutationInput {
     | 'CONSULTATION_DEBIT'
     | 'ADMIN_CREDIT'
     | 'ADMIN_DEBIT'
-    | 'REFUND';
+    | 'REFUND'
+    | 'BOOKING_REFUND';
   referenceNo?: string;
   referenceType?: string;
   referenceId?: string;

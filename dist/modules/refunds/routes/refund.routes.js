@@ -1,0 +1,10 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.refundRoutes = void 0;
+const express_1 = require("express");
+const auth_middleware_1 = require("../../../common/middleware/auth.middleware");
+const refund_controller_1 = require("../controllers/refund.controller");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticate);
+router.get('/eligibility/:bookingId', refund_controller_1.refundController.getEligibility);
+exports.refundRoutes = router;

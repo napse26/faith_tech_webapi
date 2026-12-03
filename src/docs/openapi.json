@@ -11842,6 +11842,583 @@
           }
         }
       }
+    },
+    "/api/v1/admin/refunds/configuration": {
+      "get": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Get Active Refund Configuration",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active Bank and Wallet refund limits retrieved"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Update Refund Configuration (Audited)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "bankRefund": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "example": true
+                      },
+                      "minimumAmount": {
+                        "type": "number",
+                        "example": 100
+                      },
+                      "maximumAmount": {
+                        "type": "number",
+                        "example": 10000
+                      },
+                      "maximumPolicy": {
+                        "type": "string",
+                        "enum": [
+                          "ADMIN_REVIEW",
+                          "SPLIT_REFUND",
+                          "REJECT_METHOD"
+                        ]
+                      },
+                      "processingMode": {
+                        "type": "string",
+                        "example": "GATEWAY_ORIGINAL_SOURCE"
+                      },
+                      "processingDays": {
+                        "type": "integer",
+                        "example": 5
+                      }
+                    }
+                  },
+                  "walletRefund": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean",
+                        "example": true
+                      },
+                      "minimumAmount": {
+                        "type": "number",
+                        "example": 10
+                      },
+                      "maximumAmount": {
+                        "type": "number",
+                        "example": 20000
+                      },
+                      "maximumPolicy": {
+                        "type": "string",
+                        "enum": [
+                          "ADMIN_REVIEW",
+                          "SPLIT_REFUND",
+                          "REJECT_METHOD"
+                        ]
+                      },
+                      "processingMode": {
+                        "type": "string",
+                        "example": "INSTANT_WALLET_CREDIT"
+                      }
+                    }
+                  },
+                  "currency": {
+                    "type": "string",
+                    "example": "INR"
+                  },
+                  "remarks": {
+                    "type": "string",
+                    "example": "Updated refund policy"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Configuration updated and audited"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/configuration/history": {
+      "get": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Get Refund Configuration Change History",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configuration audit history retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/refunds/eligibility/{bookingId}": {
+      "get": {
+        "tags": [
+          "Refunds (Customer)"
+        ],
+        "summary": "Calculate Refund Eligibility & Eligible Methods",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Eligibility and eligible refund methods returned"
+          },
+          "403": {
+            "description": "Not booking owner"
+          }
+        }
+      }
+    },
+    "/api/v1/bookings/{bookingId}/cancel": {
+      "post": {
+        "tags": [
+          "Refunds (Customer)"
+        ],
+        "summary": "Cancel Booking & Initiate Refund (WALLET or BANK_ACCOUNT)",
+        "description": "Locks booking transactionally, calculates eligible refund server-side, validates configured limits, prevents duplicates, credits wallet or submits bank gateway refund, and notifies customer.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "cancellationReason"
+                ],
+                "properties": {
+                  "cancellationReason": {
+                    "type": "string",
+                    "example": "Personal reason"
+                  },
+                  "refundMethod": {
+                    "type": "string",
+                    "enum": [
+                      "BANK_ACCOUNT",
+                      "WALLET"
+                    ],
+                    "example": "WALLET"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "example": "cancel-idem-001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Booking cancelled and refund processed/queued"
+          },
+          "400": {
+            "description": "Method not eligible"
+          },
+          "409": {
+            "description": "Duplicate cancellation/refund"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds": {
+      "get": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "List All Booking Refunds",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "method",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "BANK_ACCOUNT",
+                "WALLET"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "PROCESSING",
+                "SUCCESS",
+                "PARTIALLY_SUCCESS",
+                "FAILED",
+                "REJECTED",
+                "CANCELLED"
+              ]
+            }
+          },
+          {
+            "name": "customerId",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "bookingId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refunds listed"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/summary": {
+      "get": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Admin Refund Summary & Totals",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregate refund summary"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/{refundId}": {
+      "get": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Get Refund Details, Booking & Audit Trail",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full refund details retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/{refundId}/approve": {
+      "post": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Approve Manual-Review Refund",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "remarks": {
+                    "type": "string",
+                    "example": "Approved high-value refund"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refund approved and disbursed"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/{refundId}/reject": {
+      "post": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Reject Refund Request",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rejectionReason"
+                ],
+                "properties": {
+                  "rejectionReason": {
+                    "type": "string",
+                    "example": "Booking service was already fulfilled"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refund rejected"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/{refundId}/retry": {
+      "post": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Retry Failed Bank Refund (or Authorize Wallet Fallback)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fallbackToWallet": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "remarks": {
+                    "type": "string",
+                    "example": "Retrying bank refund after gateway outage"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retry executed"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/refunds/{refundId}/settle": {
+      "post": {
+        "tags": [
+          "Admin - Refund Configuration & Management"
+        ],
+        "summary": "Settle Remaining Refund Entitlement (Partial / Split / Manual Payout)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 5000
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "BANK_ACCOUNT",
+                      "WALLET"
+                    ]
+                  },
+                  "gatewayReference": {
+                    "type": "string",
+                    "example": "UTR123456789"
+                  },
+                  "remarks": {
+                    "type": "string",
+                    "example": "Settled remaining split refund tranche"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settlement recorded"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -11924,6 +12501,14 @@
     {
       "name": "Astrologer Pricing (Customer)",
       "description": "Public customer-facing approved service pricing APIs"
+    },
+    {
+      "name": "Refunds (Customer)",
+      "description": "Customer booking refund eligibility and cancellation with configurable Bank/Wallet refund selection"
+    },
+    {
+      "name": "Admin - Refund Configuration & Management",
+      "description": "Dynamic Bank/Wallet refund limit configuration, history, approval, retry, and settlement APIs"
     }
   ]
 }

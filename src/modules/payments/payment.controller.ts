@@ -4,6 +4,7 @@ import { prisma } from '../../config/database';
 import { createSuccessResponse } from '../../common/types/api-response';
 import { NotFoundError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
+import { refundService } from '../refunds/services/refund.service';
 
 export class PaymentController {
   /**
@@ -174,6 +175,39 @@ export class PaymentController {
           status: 'PROCESSED'
         }
       });
+
+      // Route refund webhooks (refund.processed / refund.succeeded / refund.failed) idempotently
+      if (String(eventType).toLowerCase().startsWith('refund.')) {
+        const refundEntity = req.body?.payload?.refund?.entity || req.body?.data || req.body;
+        const gatewayRefundId =
+          refundEntity?.id || refundEntity?.refund_id || req.body?.paymentGatewayRefundId;
+        const amountPaise = refundEntity?.amount || 0;
+        const amountRupees =
+          amountPaise > 0
+            ? amountPaise / 100
+            : req.body?.amountRupees
+              ? Number(req.body.amountRupees)
+              : undefined;
+        const failureReason = refundEntity?.error_description || req.body?.failureReason;
+
+        if (gatewayRefundId) {
+          const refundHookResult = await refundService.handleGatewayRefundWebhook({
+            gatewayRefundId: String(gatewayRefundId),
+            eventType: String(eventType),
+            amountRupees,
+            failureReason
+          });
+
+          res.status(200).json(
+            createSuccessResponse(
+              { received: true, status: 'PROCESSED', refundWebhook: refundHookResult },
+              'Refund webhook processed successfully',
+              req.traceId
+            )
+          );
+          return;
+        }
+      }
 
       // Extract payment details if capture event
       const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;

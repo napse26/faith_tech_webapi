@@ -59,7 +59,10 @@ export interface RescheduleBookingDto {
 }
 
 export interface CancelBookingDto {
-  reason: string;
+  reason?: string;
+  cancellationReason?: string;
+  refundMethod?: 'BANK_ACCOUNT' | 'WALLET';
+  idempotencyKey?: string;
 }
 
 export interface SimulatePaymentDto {
