@@ -2,9 +2,14 @@ import { Request, Response, NextFunction } from 'express';
 import { walletService } from '../wallet/wallet.service';
 import { prisma } from '../../config/database';
 import { createSuccessResponse } from '../../common/types/api-response';
-import { NotFoundError } from '../../common/errors/app-error';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
 import { refundService } from '../refunds/services/refund.service';
+
+function isAdminRequest(req: Request): boolean {
+  const roles = req.user?.roles || (req.user?.role ? [req.user.role] : []);
+  return roles.some((r) => ['ADMIN', 'SUPER_ADMIN'].includes(r.toUpperCase()));
+}
 
 export class PaymentController {
   /**
@@ -26,14 +31,25 @@ export class PaymentController {
    */
   async getOrder(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const orderId = req.params.id as string;
-      const order = await prisma.payment_orders.findUnique({
-        where: { order_id: orderId }
+      const orderId = (req.params.id as string).trim();
+      const order = await prisma.payment_orders.findFirst({
+        where: {
+          OR: [{ order_id: orderId }, { gateway_order_id: orderId }]
+        }
       });
 
       if (!order) {
         throw new NotFoundError('Payment order not found', 'ORDER_NOT_FOUND');
       }
+
+      if (!isAdminRequest(req) && order.user_id !== req.user!.userId) {
+        throw new ForbiddenError('Payment order does not belong to this user', 'ORDER_ACCESS_DENIED');
+      }
+
+      const notesObj =
+        order.notes && typeof order.notes === 'object' && !Array.isArray(order.notes)
+          ? (order.notes as Record<string, any>)
+          : {};
 
       res.status(200).json(
         createSuccessResponse(
@@ -45,6 +61,7 @@ export class PaymentController {
             bonus_amount: Number(order.bonus_amount),
             payment_gateway: order.payment_gateway,
             gateway_order_id: order.gateway_order_id,
+            payment_id: notesObj.paymentId || null,
             status: order.status,
             created_at: order.created_at,
             updated_at: order.updated_at
@@ -64,9 +81,11 @@ export class PaymentController {
   async verifyPayment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const result = await walletService.verifyTopupPayment(req.user!.userId, req.body);
-      res.status(200).json(
-        createSuccessResponse(result, 'Payment verified and credited to wallet', req.traceId)
-      );
+      const message =
+        'already_verified' in result && result.already_verified
+          ? 'Payment already verified and credited to wallet'
+          : 'Payment verified and credited to wallet';
+      res.status(200).json(createSuccessResponse(result, message, req.traceId));
     } catch (error) {
       next(error);
     }
@@ -77,12 +96,20 @@ export class PaymentController {
    */
   async getPaymentTransaction(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const id = BigInt(req.params.id as string);
+      const rawId = (req.params.id as string).trim();
+      if (!/^\d+$/.test(rawId)) {
+        throw new BadRequestError('Invalid payment transaction ID', 'INVALID_TRANSACTION_ID');
+      }
+
+      const id = BigInt(rawId);
+      const isAdmin = isAdminRequest(req);
+      const userId = req.user!.userId;
+
       const txn = await prisma.payment_transactions.findUnique({
         where: { payment_transaction_id: id }
       });
 
-      if (txn) {
+      if (txn && (isAdmin || txn.user_id === userId)) {
         res.status(200).json(
           createSuccessResponse(
             {
@@ -102,13 +129,13 @@ export class PaymentController {
         return;
       }
 
-      // Fallback: check wallet_transactions
+      // Fallback: check wallet_transactions owned by the authenticated user
       const walletTxn = await prisma.wallet_transactions.findUnique({
         where: { wallet_transaction_id: id },
         include: { wallets: true }
       });
 
-      if (walletTxn) {
+      if (walletTxn && (isAdmin || walletTxn.wallets?.user_id === userId)) {
         res.status(200).json(
           createSuccessResponse(
             {
@@ -126,6 +153,10 @@ export class PaymentController {
           )
         );
         return;
+      }
+
+      if (txn || walletTxn) {
+        throw new ForbiddenError('Payment transaction does not belong to this user', 'TRANSACTION_ACCESS_DENIED');
       }
 
       throw new NotFoundError('Payment transaction not found', 'PAYMENT_TXN_NOT_FOUND');
@@ -207,21 +238,33 @@ export class PaymentController {
 
       // Extract payment details if capture event
       const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;
-      const orderId = payloadData?.order_id || payloadData?.notes?.orderId || req.body?.order_id;
-      const paymentId = payloadData?.id || payloadData?.payment_id || req.body?.payment_id;
+      const orderId =
+        payloadData?.order_id ||
+        payloadData?.gateway_order_id ||
+        payloadData?.notes?.orderId ||
+        req.body?.order_id ||
+        req.body?.orderId;
+      const paymentId =
+        payloadData?.id ||
+        payloadData?.payment_id ||
+        payloadData?.gateway_payment_id ||
+        req.body?.payment_id ||
+        req.body?.paymentId;
       const amountPaise = payloadData?.amount || 0;
       const amountRupees = amountPaise > 0 ? amountPaise / 100 : Number(req.body?.amount || 0);
 
-      if (orderId && paymentId && amountRupees > 0) {
-        const order = await prisma.payment_orders.findUnique({
-          where: { order_id: orderId }
+      if (orderId && paymentId) {
+        const order = await prisma.payment_orders.findFirst({
+          where: {
+            OR: [{ order_id: String(orderId) }, { gateway_order_id: String(orderId) }]
+          }
         });
 
         if (order && order.status !== 'SUCCESS') {
           await walletService.verifyTopupPayment(order.user_id, {
-            orderId,
-            paymentId,
-            amount: amountRupees,
+            orderId: order.order_id,
+            paymentId: String(paymentId),
+            amount: amountRupees > 0 ? amountRupees : undefined,
             idempotencyKey: `wh:${eventId}`
           });
         }

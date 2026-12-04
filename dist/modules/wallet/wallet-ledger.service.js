@@ -31,25 +31,22 @@ class WalletLedgerService {
         if (Math.abs(totalDebit - totalCredit) > 0.01) {
             throw new Error(`Double-entry imbalance in journal ${journalId}: Total Debit (₹${totalDebit}) != Total Credit (₹${totalCredit})`);
         }
-        const createdEntries = [];
-        for (const entry of entries) {
-            const rec = await tx.wallet_ledger_entries.create({
-                data: {
-                    wallet_id: walletId,
-                    wallet_transaction_id: walletTransactionId,
-                    journal_id: journalId,
-                    account_code: entry.accountCode,
-                    entry_type: entry.entryType,
-                    amount: entry.amount,
-                    currency: entry.currency || 'INR',
-                    narration: entry.narration,
-                    created_at: new Date()
-                }
-            });
-            createdEntries.push(rec);
-        }
-        logger_1.logger.debug({ journalId, totalDebit, totalCredit }, 'Recorded balanced double-entry journal');
-        return createdEntries;
+        const now = new Date();
+        const result = await tx.wallet_ledger_entries.createMany({
+            data: entries.map((entry) => ({
+                wallet_id: walletId,
+                wallet_transaction_id: walletTransactionId,
+                journal_id: journalId,
+                account_code: entry.accountCode,
+                entry_type: entry.entryType,
+                amount: entry.amount,
+                currency: entry.currency || 'INR',
+                narration: entry.narration,
+                created_at: now
+            }))
+        });
+        logger_1.logger.debug({ journalId, totalDebit, totalCredit, count: result.count }, 'Recorded balanced double-entry journal');
+        return result;
     }
 }
 exports.WalletLedgerService = WalletLedgerService;

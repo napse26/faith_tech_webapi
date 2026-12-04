@@ -33,7 +33,4 @@ router.post('/refund-requests', (0, validate_1.validate)({ body: wallet_schemas_
 router.get('/refund-requests', wallet_controller_1.walletController.getRefundRequests);
 router.get('/refund-requests/:id', wallet_controller_1.walletController.getRefundRequestDetails);
 router.post('/refund-requests/:id/cancel', wallet_controller_1.walletController.cancelRefundRequest);
-// 6. Topup Payment Lifecycle (Backward Compatibility)
-router.post('/topup/order', (0, validate_1.validate)({ body: wallet_schemas_1.topupOrderSchema }), wallet_controller_1.walletController.createTopupOrder);
-router.post('/topup/verify', (0, validate_1.validate)({ body: wallet_schemas_1.verifyTopupSchema }), wallet_controller_1.walletController.verifyTopupPayment);
 exports.walletRoutes = router;

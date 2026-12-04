@@ -8673,100 +8673,6 @@
         }
       }
     },
-    "/api/v1/wallet/topup/order": {
-      "post": {
-        "tags": [
-          "Wallet & Payments"
-        ],
-        "summary": "Create Razorpay wallet topup order",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "amount"
-                ],
-                "properties": {
-                  "amount": {
-                    "type": "number",
-                    "minimum": 10,
-                    "example": 500
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Topup order created successfully"
-          }
-        }
-      }
-    },
-    "/api/v1/wallet/topup/verify": {
-      "post": {
-        "tags": [
-          "Wallet & Payments"
-        ],
-        "summary": "Verify Razorpay payment signature & credit wallet atomically",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "razorpay_order_id",
-                  "razorpay_payment_id",
-                  "razorpay_signature",
-                  "amount"
-                ],
-                "properties": {
-                  "razorpay_order_id": {
-                    "type": "string",
-                    "example": "order_NxABC123456789"
-                  },
-                  "razorpay_payment_id": {
-                    "type": "string",
-                    "example": "pay_NyXYZ987654321"
-                  },
-                  "razorpay_signature": {
-                    "type": "string",
-                    "example": "a9b8c7d6e5f4..."
-                  },
-                  "amount": {
-                    "type": "number",
-                    "example": 500
-                  },
-                  "idempotencyKey": {
-                    "type": "string",
-                    "example": "pay_NyXYZ987654321"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Payment verified and wallet credited successfully"
-          }
-        }
-      }
-    },
     "/api/v1/chat/requests": {
       "post": {
         "tags": [
@@ -9779,7 +9685,8 @@
         "tags": [
           "Payments & Recharge"
         ],
-        "summary": "Create payment order for recharge",
+        "summary": "Create payment order for wallet recharge",
+        "description": "Creates a payment order for either a custom amount or an active recharge plan (planId). Returns order_id and gateway_order_id for payment checkout and subsequent /api/v1/payments/verify.",
         "security": [
           {
             "BearerAuth": []
@@ -9794,11 +9701,18 @@
                 "properties": {
                   "amount": {
                     "type": "number",
-                    "example": 500
+                    "minimum": 10,
+                    "maximum": 100000,
+                    "description": "Custom recharge amount in INR (required if planId is not provided)"
                   },
                   "planId": {
                     "type": "string",
-                    "example": "uuid-plan-1"
+                    "format": "uuid",
+                    "description": "Active recharge plan UUID from GET /api/v1/wallet/recharge-plans (optional; overrides amount and attaches bonus)"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "default": "INR"
                   },
                   "paymentGateway": {
                     "type": "string",
@@ -9810,6 +9724,11 @@
                     "default": "RAZORPAY"
                   }
                 }
+              },
+              "example": {
+                "amount": 500,
+                "currency": "INR",
+                "paymentGateway": "RAZORPAY"
               }
             }
           }
@@ -9837,6 +9756,7 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "description": "Internal order_id (ORDER_...) or gateway_order_id (gw_ORDER_...)",
             "schema": {
               "type": "string"
             }
@@ -9855,6 +9775,7 @@
           "Payments & Recharge"
         ],
         "summary": "Verify payment result and credit wallet atomically",
+        "description": "Verifies a payment order created via POST /api/v1/payments/orders, atomically credits REAL balance (+ PROMOTIONAL bonus if order uses a plan), records payment_transactions and double-entry ledger entries, and marks the order SUCCESS. Accepts orderId/order_id/gateway_order_id/razorpay_order_id and paymentId/payment_id/gateway_payment_id/razorpay_payment_id. Amount is optional and automatically resolved from the order (validated if provided).",
         "security": [
           {
             "BearerAuth": []
@@ -9867,42 +9788,36 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "amount"
+                  "orderId",
+                  "paymentId"
                 ],
                 "properties": {
                   "orderId": {
                     "type": "string",
-                    "example": "paytm_009112322222"
-                  },
-                  "razorpay_order_id": {
-                    "type": "string",
-                    "example": "paytm_009112322222"
+                    "description": "Order ID (order_id or gateway_order_id returned by POST /api/v1/payments/orders). Also accepts order_id, gateway_order_id, or razorpay_order_id."
                   },
                   "paymentId": {
                     "type": "string",
-                    "example": "paytm_paid_009112322222"
-                  },
-                  "razorpay_payment_id": {
-                    "type": "string",
-                    "example": "paytm_paid_009112322222"
+                    "description": "Gateway payment ID. Also accepts payment_id, gateway_payment_id, or razorpay_payment_id."
                   },
                   "signature": {
                     "type": "string",
-                    "example": "123221222333"
-                  },
-                  "razorpay_signature": {
-                    "type": "string",
-                    "example": "123221222333"
+                    "description": "Optional gateway payment signature. Also accepts razorpay_signature."
                   },
                   "amount": {
                     "type": "number",
-                    "example": 500
+                    "description": "Optional recharge amount in INR (validated against the order amount if provided)"
                   },
                   "idempotencyKey": {
                     "type": "string",
-                    "example": "pay_NyXYZ987654321"
+                    "description": "Optional unique idempotency key per order (must not be reused across different orders)"
                   }
                 }
+              },
+              "example": {
+                "orderId": "ORDER_1796152000123_A1B2C3",
+                "paymentId": "pay_P9xAbCdEf12345",
+                "signature": "sig_verified_example"
               }
             }
           }

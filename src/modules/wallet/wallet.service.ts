@@ -232,157 +232,161 @@ export class WalletService {
 
     const wallet = await this.getOrCreateWallet(userId);
 
-    const result = await prisma.$transaction(async (tx) => {
-      // Re-fetch current balances
-      const currentWallet = await tx.wallets.findUniqueOrThrow({
-        where: { wallet_id: wallet.wallet_id }
-      });
-
-      const currentAccount = await tx.wallet_accounts.findUnique({
-        where: {
-          wallet_id_account_type: {
-            wallet_id: wallet.wallet_id,
-            account_type: targetAccountType
-          }
-        }
-      });
-
-      const balanceBefore = Number(currentWallet.balance ?? 0);
-      const balanceAfter = Number((balanceBefore + amount).toFixed(2));
-      const accBalanceBefore = Number(currentAccount?.balance ?? 0);
-      const accBalanceAfter = Number((accBalanceBefore + amount).toFixed(2));
-
-      // 1. Update sub-account
-      if (currentAccount) {
-        await tx.wallet_accounts.update({
-          where: { account_id: currentAccount.account_id },
-          data: { balance: accBalanceAfter, updated_at: new Date() }
-        });
-      } else {
-        await tx.wallet_accounts.create({
-          data: {
-            wallet_id: wallet.wallet_id,
-            account_type: targetAccountType,
-            balance: amount,
-            currency: 'INR',
-            status: 'ACTIVE'
-          }
-        });
-      }
-
-      // 2. Update wallet total balance
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: { balance: balanceAfter, updated_at: new Date() }
-      });
-
-      // 3. Update user mirror balance
-      await tx.users.update({
-        where: { user_id: userId },
-        data: { wallet_balance: balanceAfter }
-      });
-
-      // 4. Record wallet transaction
-      const txn = await tx.wallet_transactions.create({
-        data: {
-          wallet_id: wallet.wallet_id,
-          transaction_type: transactionType,
-          amount,
-          reference_no: referenceNo,
-          reference_type: referenceType,
-          reference_id: referenceId,
-          idempotency_key: idempotencyKey,
-          status: 'SUCCESS',
-          currency: 'INR',
-          balance_before: balanceBefore,
-          balance_after: balanceAfter,
-          remarks: remarks || `Wallet credit of ₹${amount}`
-        }
-      });
-
-      // 5. Allocation entry
-      await tx.wallet_transaction_allocations.create({
-        data: {
-          wallet_transaction_id: txn.wallet_transaction_id,
-          account_type: targetAccountType,
-          amount
-        }
-      });
-
-      // 6. Double-entry balanced ledger entries
-      const journalId = `JRN_CR_${txn.wallet_transaction_id}_${Date.now()}`;
-      let debitAccountCode: any = 'GATEWAY_CLEARING';
-      let creditAccountCode: any = 'CUSTOMER_REAL_WALLET';
-
-      if (targetAccountType === 'PROMOTIONAL') {
-        debitAccountCode = 'PROMOTIONAL_EXPENSE';
-        creditAccountCode = 'CUSTOMER_PROMO_WALLET';
-      } else if (targetAccountType === 'REFUND') {
-        debitAccountCode = 'REFUND_EXPENSE';
-        creditAccountCode = 'CUSTOMER_REFUND_WALLET';
-      }
-
-      await walletLedgerService.recordJournal(tx, {
-        walletId: wallet.wallet_id,
-        walletTransactionId: txn.wallet_transaction_id,
-        journalId,
-        entries: [
-          {
-            accountCode: debitAccountCode,
-            entryType: 'DEBIT',
-            amount,
-            currency: 'INR',
-            narration: `Source funding for ${targetAccountType.toLowerCase()} wallet credit`
-          },
-          {
-            accountCode: creditAccountCode,
-            entryType: 'CREDIT',
-            amount,
-            currency: 'INR',
-            narration: `Customer ${targetAccountType.toLowerCase()} wallet liability credited`
-          }
-        ]
-      });
-
-      const mutationResult: WalletMutationResult = {
-        walletId: Number(wallet.wallet_id),
-        transactionId: Number(txn.wallet_transaction_id),
-        balanceBefore,
-        balanceAfter,
-        amount,
-        transactionType,
-        referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
-        duplicate: false,
-        allocations: [{ accountType: targetAccountType, amount }]
-      };
-
-      // 7. Store idempotency record
-      if (idempotencyKey) {
-        await tx.wallet_idempotency_records.upsert({
-          where: {
-            user_id_idempotency_key: {
-              user_id: userId,
-              idempotency_key: idempotencyKey
+    const result = await prisma.$transaction(
+      async (tx) => {
+        // Re-fetch current balances in parallel
+        const [currentWallet, currentAccount] = await Promise.all([
+          tx.wallets.findUniqueOrThrow({
+            where: { wallet_id: wallet.wallet_id }
+          }),
+          tx.wallet_accounts.findUnique({
+            where: {
+              wallet_id_account_type: {
+                wallet_id: wallet.wallet_id,
+                account_type: targetAccountType
+              }
             }
-          },
-          create: {
-            user_id: userId,
-            idempotency_key: idempotencyKey,
-            operation_type: 'CREDIT',
-            wallet_transaction_id: txn.wallet_transaction_id,
-            status: 'SUCCEEDED',
-            response_json: mutationResult as any
-          },
-          update: {
-            status: 'SUCCEEDED',
-            wallet_transaction_id: txn.wallet_transaction_id,
-            response_json: mutationResult as any
-          }
-        });
-      }
+          })
+        ]);
 
-      return mutationResult;
-    });
+        const balanceBefore = Number(currentWallet.balance ?? 0);
+        const balanceAfter = Number((balanceBefore + amount).toFixed(2));
+        const accBalanceBefore = Number(currentAccount?.balance ?? 0);
+        const accBalanceAfter = Number((accBalanceBefore + amount).toFixed(2));
+        const now = new Date();
+
+        // 1-4. Update sub-account, wallet balance, user mirror, and create transaction in parallel
+        const accountOp = currentAccount
+          ? tx.wallet_accounts.update({
+              where: { account_id: currentAccount.account_id },
+              data: { balance: accBalanceAfter, updated_at: now }
+            })
+          : tx.wallet_accounts.create({
+              data: {
+                wallet_id: wallet.wallet_id,
+                account_type: targetAccountType,
+                balance: amount,
+                currency: 'INR',
+                status: 'ACTIVE'
+              }
+            });
+
+        const [, , , txn] = await Promise.all([
+          accountOp,
+          tx.wallets.update({
+            where: { wallet_id: wallet.wallet_id },
+            data: { balance: balanceAfter, updated_at: now }
+          }),
+          tx.users.update({
+            where: { user_id: userId },
+            data: { wallet_balance: balanceAfter }
+          }),
+          tx.wallet_transactions.create({
+            data: {
+              wallet_id: wallet.wallet_id,
+              transaction_type: transactionType,
+              amount,
+              reference_no: referenceNo,
+              reference_type: referenceType,
+              reference_id: referenceId,
+              idempotency_key: idempotencyKey,
+              status: 'SUCCESS',
+              currency: 'INR',
+              balance_before: balanceBefore,
+              balance_after: balanceAfter,
+              remarks: remarks || `Wallet credit of ₹${amount}`
+            }
+          })
+        ]);
+
+        // 5-7. Allocation, double-entry ledger, and idempotency record in parallel
+        const journalId = `JRN_CR_${txn.wallet_transaction_id}_${Date.now()}`;
+        let debitAccountCode: any = 'GATEWAY_CLEARING';
+        let creditAccountCode: any = 'CUSTOMER_REAL_WALLET';
+
+        if (targetAccountType === 'PROMOTIONAL') {
+          debitAccountCode = 'PROMOTIONAL_EXPENSE';
+          creditAccountCode = 'CUSTOMER_PROMO_WALLET';
+        } else if (targetAccountType === 'REFUND') {
+          debitAccountCode = 'REFUND_EXPENSE';
+          creditAccountCode = 'CUSTOMER_REFUND_WALLET';
+        }
+
+        const mutationResult: WalletMutationResult = {
+          walletId: Number(wallet.wallet_id),
+          transactionId: Number(txn.wallet_transaction_id),
+          balanceBefore,
+          balanceAfter,
+          amount,
+          transactionType,
+          referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
+          duplicate: false,
+          allocations: [{ accountType: targetAccountType, amount }]
+        };
+
+        const postOps: Promise<any>[] = [
+          tx.wallet_transaction_allocations.create({
+            data: {
+              wallet_transaction_id: txn.wallet_transaction_id,
+              account_type: targetAccountType,
+              amount
+            }
+          }),
+          walletLedgerService.recordJournal(tx, {
+            walletId: wallet.wallet_id,
+            walletTransactionId: txn.wallet_transaction_id,
+            journalId,
+            entries: [
+              {
+                accountCode: debitAccountCode,
+                entryType: 'DEBIT',
+                amount,
+                currency: 'INR',
+                narration: `Source funding for ${targetAccountType.toLowerCase()} wallet credit`
+              },
+              {
+                accountCode: creditAccountCode,
+                entryType: 'CREDIT',
+                amount,
+                currency: 'INR',
+                narration: `Customer ${targetAccountType.toLowerCase()} wallet liability credited`
+              }
+            ]
+          })
+        ];
+
+        if (idempotencyKey) {
+          postOps.push(
+            tx.wallet_idempotency_records.upsert({
+              where: {
+                user_id_idempotency_key: {
+                  user_id: userId,
+                  idempotency_key: idempotencyKey
+                }
+              },
+              create: {
+                user_id: userId,
+                idempotency_key: idempotencyKey,
+                operation_type: 'CREDIT',
+                wallet_transaction_id: txn.wallet_transaction_id,
+                status: 'SUCCEEDED',
+                response_json: mutationResult as any
+              },
+              update: {
+                status: 'SUCCEEDED',
+                wallet_transaction_id: txn.wallet_transaction_id,
+                response_json: mutationResult as any
+              }
+            })
+          );
+        }
+
+        await Promise.all(postOps);
+
+        return mutationResult;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     await this.invalidateWalletCache(userId);
     return result;
@@ -609,7 +613,9 @@ export class WalletService {
       }
 
       return mutationResult;
-    });
+    },
+    { maxWait: 10000, timeout: 20000 }
+    );
 
     await this.invalidateWalletCache(userId);
     return result;
@@ -1068,10 +1074,15 @@ export class WalletService {
   }
 
   /**
-   * 16. POST /api/v1/payments/orders & /api/v1/wallet/topup/order: Create Payment Order
+   * 16. POST /api/v1/payments/orders: Create Payment Order
    */
   async createTopupOrder(userId: bigint, dto: CreateTopupOrderDto) {
     const wallet = await this.getOrCreateWallet(userId);
+
+    if (wallet.status === 'BLOCKED') {
+      throw new ForbiddenError('Wallet is currently blocked. Recharge is disabled.', 'WALLET_BLOCKED');
+    }
+
     let amount = dto.amount;
     let bonusAmount = 0;
     let planId: string | null = null;
@@ -1137,78 +1148,454 @@ export class WalletService {
   }
 
   /**
-   * 17. POST /api/v1/payments/verify & /api/v1/wallet/topup/verify: Server Verification & Credit
+   * Helper: Builds an idempotent verification response for an already-completed payment order.
+   */
+  private async buildVerifiedOrderResponse(
+    paymentOrder: {
+      order_id: string;
+      user_id: bigint;
+      wallet_id: bigint;
+      amount: any;
+      bonus_amount: any;
+      gateway_order_id: string | null;
+      notes: any;
+    },
+    fallbackPaymentId: string
+  ) {
+    const notesObj =
+      paymentOrder.notes && typeof paymentOrder.notes === 'object' && !Array.isArray(paymentOrder.notes)
+        ? (paymentOrder.notes as Record<string, any>)
+        : {};
+
+    const [wallet, topupTxn, payTxn] = await Promise.all([
+      prisma.wallets.findUnique({ where: { wallet_id: paymentOrder.wallet_id } }),
+      prisma.wallet_transactions.findFirst({
+        where: {
+          wallet_id: paymentOrder.wallet_id,
+          reference_id: paymentOrder.order_id,
+          transaction_type: 'TOPUP'
+        },
+        orderBy: { created_on: 'desc' }
+      }),
+      prisma.payment_transactions.findFirst({
+        where: {
+          user_id: paymentOrder.user_id,
+          gateway_order_id: paymentOrder.order_id
+        },
+        orderBy: { created_on: 'desc' }
+      })
+    ]);
+
+    return {
+      order_id: paymentOrder.order_id,
+      gateway_order_id: paymentOrder.gateway_order_id,
+      payment_id: notesObj.paymentId || payTxn?.gateway_payment_id || topupTxn?.reference_no || fallbackPaymentId,
+      transaction_id: topupTxn ? Number(topupTxn.wallet_transaction_id) : (notesObj.transactionId ?? null),
+      payment_transaction_id: payTxn
+        ? Number(payTxn.payment_transaction_id)
+        : (notesObj.paymentTransactionId ?? null),
+      amount: Number(paymentOrder.amount),
+      bonus_amount: Number(paymentOrder.bonus_amount || 0),
+      balance_after: Number(wallet?.balance ?? 0),
+      status: 'SUCCESS',
+      already_verified: true,
+      message: 'Payment already verified and credited to wallet'
+    };
+  }
+
+  /**
+   * 17. POST /api/v1/payments/verify: Server Verification & Atomic Credit
    */
   async verifyTopupPayment(userId: bigint, dto: VerifyTopupDto) {
-    const orderId = (dto.orderId || dto.order_id || dto.razorpay_order_id || '').trim();
-    const paymentId = (dto.paymentId || dto.payment_id || dto.razorpay_payment_id || '').trim();
-    const idempotencyKey = dto.idempotencyKey || dto.idempotency_key || `topup:${orderId}:${paymentId}`;
+    const rawOrderId = (
+      dto.orderId ||
+      dto.order_id ||
+      dto.gatewayOrderId ||
+      dto.gateway_order_id ||
+      dto.razorpay_order_id ||
+      ''
+    ).trim();
+    const paymentId = (
+      dto.paymentId ||
+      dto.payment_id ||
+      dto.gatewayPaymentId ||
+      dto.gateway_payment_id ||
+      dto.razorpay_payment_id ||
+      ''
+    ).trim();
+    const signature = (dto.signature || dto.razorpay_signature || '').trim() || undefined;
+    const clientIdempotencyKey = (dto.idempotencyKey || dto.idempotency_key || '').trim() || undefined;
 
-    if (!orderId || !paymentId) {
+    if (!rawOrderId || !paymentId) {
       throw new BadRequestError('Both order ID and payment ID are required', 'MISSING_PAYMENT_IDENTIFIERS');
     }
 
-    // Check if order exists in payment_orders
-    const paymentOrder = await prisma.payment_orders.findUnique({
-      where: { order_id: orderId }
+    // 1. Lookup order by internal order_id OR gateway_order_id
+    const paymentOrder = await prisma.payment_orders.findFirst({
+      where: {
+        OR: [{ order_id: rawOrderId }, { gateway_order_id: rawOrderId }]
+      }
     });
 
-    const bonusAmount = paymentOrder ? Number(paymentOrder.bonus_amount || 0) : 0;
-
-    const rechargeAmount = dto.amount || (paymentOrder ? Number(paymentOrder.amount) : 0);
-
-    // 1. Credit Real Money
-    const creditResult = await this.credit({
-      userId,
-      amount: rechargeAmount,
-      transactionType: 'TOPUP',
-      referenceNo: paymentId,
-      referenceType: 'PAYMENT_GATEWAY',
-      referenceId: orderId,
-      idempotencyKey,
-      targetAccountType: 'REAL',
-      remarks: `Wallet recharge via payment order ${orderId}`
-    });
-
-    // 2. Credit Promotional Bonus if applicable
-    if (bonusAmount > 0) {
-      await this.credit({
-        userId,
-        amount: bonusAmount,
-        transactionType: 'CREDIT',
-        referenceNo: `BONUS_${paymentId}`,
-        referenceType: 'PLAN_BONUS',
-        referenceId: orderId,
-        idempotencyKey: `bonus:${orderId}:${paymentId}`,
-        targetAccountType: 'PROMOTIONAL',
-        remarks: `Recharge plan bonus of ₹${bonusAmount} for order ${orderId}`
-      });
+    if (!paymentOrder) {
+      throw new NotFoundError('Payment order not found', 'ORDER_NOT_FOUND');
     }
 
-    // 3. Mark payment_orders SUCCESS
-    if (paymentOrder && paymentOrder.status !== 'SUCCESS') {
-      await prisma.payment_orders.update({
-        where: { order_id: orderId },
-        data: {
-          status: 'SUCCESS',
-          gateway_order_id: paymentId,
-          updated_at: new Date()
+    if (paymentOrder.user_id !== userId) {
+      throw new ForbiddenError('Payment order does not belong to this user', 'ORDER_ACCESS_DENIED');
+    }
+
+    const orderId = paymentOrder.order_id;
+    const orderAmount = Number(paymentOrder.amount);
+    const bonusAmount = Number(paymentOrder.bonus_amount || 0);
+
+    if (orderAmount <= 0) {
+      throw new BadRequestError('Order amount must be greater than zero', 'INVALID_AMOUNT');
+    }
+
+    // Validate optional client-supplied amount against authoritative order amount
+    if (dto.amount !== undefined && Math.abs(Number(dto.amount) - orderAmount) > 0.01) {
+      throw new BadRequestError(
+        `Payment amount (₹${dto.amount}) does not match order amount (₹${orderAmount})`,
+        'AMOUNT_MISMATCH'
+      );
+    }
+
+    // 2. If order is already verified, return idempotent result without double-crediting
+    if (paymentOrder.status === 'SUCCESS') {
+      return this.buildVerifiedOrderResponse(paymentOrder, paymentId);
+    }
+
+    if (paymentOrder.status && !['CREATED', 'PENDING', 'ATTEMPTED'].includes(paymentOrder.status)) {
+      throw new ConflictError(
+        `Payment order cannot be verified in status ${paymentOrder.status}`,
+        'INVALID_ORDER_STATUS'
+      );
+    }
+
+    // 3. Guard against reusing an idempotencyKey from a different order
+    if (clientIdempotencyKey) {
+      const existingIdemp = await prisma.wallet_idempotency_records.findUnique({
+        where: {
+          user_id_idempotency_key: {
+            user_id: userId,
+            idempotency_key: clientIdempotencyKey
+          }
+        },
+        include: {
+          wallet_transactions: {
+            select: { reference_id: true }
+          }
         }
       });
+
+      if (existingIdemp && existingIdemp.status === 'SUCCEEDED') {
+        const respJson = existingIdemp.response_json as Record<string, any> | null;
+        const recordedOrderId = respJson?.order_id || existingIdemp.wallet_transactions?.reference_id;
+        if (recordedOrderId === orderId) {
+          return this.buildVerifiedOrderResponse(paymentOrder, paymentId);
+        }
+        throw new ConflictError(
+          'Provided idempotencyKey was already used for a different payment transaction. Please use a unique idempotencyKey per order.',
+          'IDEMPOTENCY_KEY_CONFLICT'
+        );
+      }
     }
 
-    const finalBalance = creditResult.balanceAfter + bonusAmount;
+    // 4. Ensure wallet & all sub-accounts exist before atomic verification transaction
+    const wallet = await this.getOrCreateWallet(userId);
+    const canonicalOrderIdempKey = `payment_order:${orderId}`;
+    const existingNotes =
+      paymentOrder.notes && typeof paymentOrder.notes === 'object' && !Array.isArray(paymentOrder.notes)
+        ? (paymentOrder.notes as Record<string, any>)
+        : {};
 
-    return {
-      order_id: orderId,
-      payment_id: paymentId,
-      transaction_id: creditResult.transactionId,
-      amount: creditResult.amount,
-      bonus_amount: bonusAmount,
-      balance_after: finalBalance,
-      status: 'SUCCESS',
-      message: 'Wallet recharge successful'
-    };
+    // 5. Execute order claim + real credit + bonus credit + payment_transactions + ledger atomically
+    const txOutcome = await prisma.$transaction(
+      async (tx) => {
+        const now = new Date();
+
+        // Atomic claim prevents double-crediting on concurrent /verify + webhook calls
+        const claimed = await tx.payment_orders.updateMany({
+          where: {
+            order_id: orderId,
+            status: { not: 'SUCCESS' }
+          },
+          data: {
+            status: 'SUCCESS',
+            updated_at: now
+          }
+        });
+
+        if (claimed.count === 0) {
+          return { alreadyVerified: true as const };
+        }
+
+        const [currentWallet, accounts] = await Promise.all([
+          tx.wallets.findUniqueOrThrow({ where: { wallet_id: wallet.wallet_id } }),
+          tx.wallet_accounts.findMany({ where: { wallet_id: wallet.wallet_id } })
+        ]);
+
+        const realAcc = accounts.find((a) => a.account_type === 'REAL');
+        const promoAcc = accounts.find((a) => a.account_type === 'PROMOTIONAL');
+
+        const balanceBefore = Number(currentWallet.balance ?? 0);
+        const balanceAfterReal = Number((balanceBefore + orderAmount).toFixed(2));
+        const finalBalance = Number((balanceAfterReal + bonusAmount).toFixed(2));
+
+        const realAccAfter = Number((Number(realAcc?.balance ?? 0) + orderAmount).toFixed(2));
+        const promoAccAfter = Number((Number(promoAcc?.balance ?? 0) + bonusAmount).toFixed(2));
+
+        const realAccountOp = realAcc
+          ? tx.wallet_accounts.update({
+              where: { account_id: realAcc.account_id },
+              data: { balance: realAccAfter, updated_at: now }
+            })
+          : tx.wallet_accounts.create({
+              data: {
+                wallet_id: wallet.wallet_id,
+                account_type: 'REAL',
+                balance: orderAmount,
+                currency: 'INR',
+                status: 'ACTIVE'
+              }
+            });
+
+        const promoAccountOp =
+          bonusAmount > 0
+            ? promoAcc
+              ? tx.wallet_accounts.update({
+                  where: { account_id: promoAcc.account_id },
+                  data: { balance: promoAccAfter, updated_at: now }
+                })
+              : tx.wallet_accounts.create({
+                  data: {
+                    wallet_id: wallet.wallet_id,
+                    account_type: 'PROMOTIONAL',
+                    balance: bonusAmount,
+                    currency: 'INR',
+                    status: 'ACTIVE'
+                  }
+                })
+            : Promise.resolve(null);
+
+        // Parallelize account updates, wallet/user balances, wallet transactions, and payment_transactions
+        const [, , , , topupTxn, bonusTxn, paymentTxn] = await Promise.all([
+          realAccountOp,
+          promoAccountOp,
+          tx.wallets.update({
+            where: { wallet_id: wallet.wallet_id },
+            data: { balance: finalBalance, updated_at: now }
+          }),
+          tx.users.update({
+            where: { user_id: userId },
+            data: { wallet_balance: finalBalance }
+          }),
+          tx.wallet_transactions.create({
+            data: {
+              wallet_id: wallet.wallet_id,
+              transaction_type: 'TOPUP',
+              amount: orderAmount,
+              reference_no: paymentId,
+              reference_type: 'PAYMENT_GATEWAY',
+              reference_id: orderId,
+              idempotency_key: clientIdempotencyKey || canonicalOrderIdempKey,
+              status: 'SUCCESS',
+              currency: paymentOrder.currency || 'INR',
+              balance_before: balanceBefore,
+              balance_after: balanceAfterReal,
+              remarks: `Wallet recharge via payment order ${orderId}`
+            }
+          }),
+          bonusAmount > 0
+            ? tx.wallet_transactions.create({
+                data: {
+                  wallet_id: wallet.wallet_id,
+                  transaction_type: 'CREDIT',
+                  amount: bonusAmount,
+                  reference_no: `BONUS_${paymentId}`,
+                  reference_type: 'PLAN_BONUS',
+                  reference_id: orderId,
+                  idempotency_key: `bonus:${orderId}`,
+                  status: 'SUCCESS',
+                  currency: paymentOrder.currency || 'INR',
+                  balance_before: balanceAfterReal,
+                  balance_after: finalBalance,
+                  remarks: `Recharge plan bonus of ₹${bonusAmount} for order ${orderId}`
+                }
+              })
+            : Promise.resolve(null),
+          tx.payment_transactions.create({
+            data: {
+              user_id: userId,
+              gateway_order_id: orderId,
+              gateway_payment_id: paymentId,
+              amount: orderAmount,
+              payment_status: 'SUCCESS',
+              payment_method: paymentOrder.payment_gateway || 'ONLINE'
+            }
+          })
+        ]);
+
+        const allocationsData: Array<{
+          wallet_transaction_id: bigint;
+          account_type: string;
+          amount: number;
+        }> = [
+          {
+            wallet_transaction_id: topupTxn.wallet_transaction_id,
+            account_type: 'REAL',
+            amount: orderAmount
+          }
+        ];
+
+        if (bonusTxn && bonusAmount > 0) {
+          allocationsData.push({
+            wallet_transaction_id: bonusTxn.wallet_transaction_id,
+            account_type: 'PROMOTIONAL',
+            amount: bonusAmount
+          });
+        }
+
+        const verifyResponse = {
+          order_id: orderId,
+          gateway_order_id: paymentOrder.gateway_order_id,
+          payment_id: paymentId,
+          transaction_id: Number(topupTxn.wallet_transaction_id),
+          payment_transaction_id: Number(paymentTxn.payment_transaction_id),
+          amount: orderAmount,
+          bonus_amount: bonusAmount,
+          balance_after: finalBalance,
+          status: 'SUCCESS',
+          message: 'Wallet recharge successful'
+        };
+
+        const postOps: Promise<any>[] = [
+          tx.wallet_transaction_allocations.createMany({ data: allocationsData }),
+          walletLedgerService.recordJournal(tx, {
+            walletId: wallet.wallet_id,
+            walletTransactionId: topupTxn.wallet_transaction_id,
+            journalId: `JRN_CR_${topupTxn.wallet_transaction_id}_${Date.now()}`,
+            entries: [
+              {
+                accountCode: 'GATEWAY_CLEARING',
+                entryType: 'DEBIT',
+                amount: orderAmount,
+                currency: paymentOrder.currency || 'INR',
+                narration: `Source funding for real wallet recharge (${orderId})`
+              },
+              {
+                accountCode: 'CUSTOMER_REAL_WALLET',
+                entryType: 'CREDIT',
+                amount: orderAmount,
+                currency: paymentOrder.currency || 'INR',
+                narration: `Customer real wallet liability credited (${orderId})`
+              }
+            ]
+          }),
+          tx.payment_orders.update({
+            where: { order_id: orderId },
+            data: {
+              notes: {
+                ...existingNotes,
+                paymentId,
+                signature: signature || null,
+                transactionId: Number(topupTxn.wallet_transaction_id),
+                paymentTransactionId: Number(paymentTxn.payment_transaction_id),
+                verifiedAt: now.toISOString()
+              },
+              updated_at: now
+            }
+          }),
+          tx.wallet_idempotency_records.upsert({
+            where: {
+              user_id_idempotency_key: {
+                user_id: userId,
+                idempotency_key: canonicalOrderIdempKey
+              }
+            },
+            create: {
+              user_id: userId,
+              idempotency_key: canonicalOrderIdempKey,
+              operation_type: 'CREDIT',
+              wallet_transaction_id: topupTxn.wallet_transaction_id,
+              status: 'SUCCEEDED',
+              response_json: verifyResponse as any
+            },
+            update: {
+              status: 'SUCCEEDED',
+              wallet_transaction_id: topupTxn.wallet_transaction_id,
+              response_json: verifyResponse as any
+            }
+          })
+        ];
+
+        if (bonusTxn && bonusAmount > 0) {
+          postOps.push(
+            walletLedgerService.recordJournal(tx, {
+              walletId: wallet.wallet_id,
+              walletTransactionId: bonusTxn.wallet_transaction_id,
+              journalId: `JRN_CR_${bonusTxn.wallet_transaction_id}_${Date.now()}`,
+              entries: [
+                {
+                  accountCode: 'PROMOTIONAL_EXPENSE',
+                  entryType: 'DEBIT',
+                  amount: bonusAmount,
+                  currency: paymentOrder.currency || 'INR',
+                  narration: `Promotional bonus funding for recharge order ${orderId}`
+                },
+                {
+                  accountCode: 'CUSTOMER_PROMO_WALLET',
+                  entryType: 'CREDIT',
+                  amount: bonusAmount,
+                  currency: paymentOrder.currency || 'INR',
+                  narration: `Customer promotional wallet liability credited (${orderId})`
+                }
+              ]
+            })
+          );
+        }
+
+        if (clientIdempotencyKey && clientIdempotencyKey !== canonicalOrderIdempKey) {
+          postOps.push(
+            tx.wallet_idempotency_records.upsert({
+              where: {
+                user_id_idempotency_key: {
+                  user_id: userId,
+                  idempotency_key: clientIdempotencyKey
+                }
+              },
+              create: {
+                user_id: userId,
+                idempotency_key: clientIdempotencyKey,
+                operation_type: 'CREDIT',
+                wallet_transaction_id: topupTxn.wallet_transaction_id,
+                status: 'SUCCEEDED',
+                response_json: verifyResponse as any
+              },
+              update: {
+                status: 'SUCCEEDED',
+                wallet_transaction_id: topupTxn.wallet_transaction_id,
+                response_json: verifyResponse as any
+              }
+            })
+          );
+        }
+
+        await Promise.all(postOps);
+
+        return { alreadyVerified: false as const, response: verifyResponse };
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    await this.invalidateWalletCache(userId);
+
+    if (txOutcome.alreadyVerified) {
+      return this.buildVerifiedOrderResponse(paymentOrder, paymentId);
+    }
+
+    return txOutcome.response;
   }
 
   /**

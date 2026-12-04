@@ -1,57 +1,134 @@
 import { z } from 'zod';
 
-export const topupOrderSchema = z.object({
-  amount: z.coerce.number().positive('Amount must be positive').max(100000, 'Maximum topup is ₹1,00,000').optional(),
-  planId: z.string().uuid().optional(),
-  currency: z.string().default('INR'),
-  paymentGateway: z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).default('RAZORPAY')
-}).refine(data => {
-  return data.amount !== undefined || data.planId !== undefined;
-}, {
-  message: 'Either amount or planId must be provided',
-  path: ['amount']
-});
+const emptyToUndefined = (val: unknown) => {
+  if (val === null || val === undefined) return undefined;
+  if (typeof val === 'string' && val.trim() === '') return undefined;
+  return val;
+};
 
-export const verifyTopupSchema = z.object({
-  orderId: z.string().min(1).max(255).optional(),
-  order_id: z.string().min(1).max(255).optional(),
-  razorpay_order_id: z.string().min(1).max(255).optional(),
+const optionalNonEmptyString = (maxLength: number) =>
+  z.preprocess(emptyToUndefined, z.string().trim().min(1).max(maxLength).optional());
 
-  paymentId: z.string().min(1).max(255).optional(),
-  payment_id: z.string().min(1).max(255).optional(),
-  razorpay_payment_id: z.string().min(1).max(255).optional(),
+const optionalPositiveAmount = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().positive('Amount must be positive').optional()
+);
 
-  signature: z.string().max(255).optional(),
-  razorpay_signature: z.string().max(255).optional(),
+const optionalGatewayEnum = z.preprocess(
+  (val) => {
+    const cleaned = emptyToUndefined(val);
+    return typeof cleaned === 'string' ? cleaned.trim().toUpperCase() : cleaned;
+  },
+  z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).optional()
+);
 
-  amount: z.coerce.number().positive('Amount must be positive').optional(),
-  idempotencyKey: z.string().max(150).optional(),
-  idempotency_key: z.string().max(150).optional()
-}).refine(data => {
-  const hasOrder = !!(data.orderId || data.order_id || data.razorpay_order_id);
-  const hasPayment = !!(data.paymentId || data.payment_id || data.razorpay_payment_id);
-  return hasOrder && hasPayment;
-}, {
-  message: 'Order ID (orderId or razorpay_order_id) and Payment ID (paymentId or razorpay_payment_id) are required',
-  path: ['orderId']
-}).transform(data => {
-  const resolvedOrderId = (data.orderId || data.order_id || data.razorpay_order_id)!.trim();
-  const resolvedPaymentId = (data.paymentId || data.payment_id || data.razorpay_payment_id)!.trim();
-  const resolvedSignature = data.signature || data.razorpay_signature;
-  const resolvedIdempotencyKey = data.idempotencyKey || data.idempotency_key || `topup:${resolvedOrderId}:${resolvedPaymentId}`;
-
-  return {
-    orderId: resolvedOrderId,
-    paymentId: resolvedPaymentId,
-    razorpay_order_id: resolvedOrderId,
-    razorpay_payment_id: resolvedPaymentId,
-    signature: resolvedSignature,
-    razorpay_signature: resolvedSignature,
+export const topupOrderSchema = z
+  .object({
+    amount: z.preprocess(
+      emptyToUndefined,
+      z.coerce
+        .number()
+        .positive('Amount must be positive')
+        .max(100000, 'Maximum topup is ₹1,00,000')
+        .optional()
+    ),
+    planId: z.preprocess(emptyToUndefined, z.string().trim().uuid('planId must be a valid UUID').optional()),
+    plan_id: z.preprocess(emptyToUndefined, z.string().trim().uuid('plan_id must be a valid UUID').optional()),
+    currency: z.preprocess(emptyToUndefined, z.string().trim().toUpperCase().default('INR')),
+    paymentGateway: optionalGatewayEnum,
+    payment_gateway: optionalGatewayEnum
+  })
+  .refine(
+    (data) => {
+      return data.amount !== undefined || data.planId !== undefined || data.plan_id !== undefined;
+    },
+    {
+      message: 'Either amount or planId must be provided',
+      path: ['amount']
+    }
+  )
+  .transform((data) => ({
     amount: data.amount,
-    idempotencyKey: resolvedIdempotencyKey,
-    idempotency_key: resolvedIdempotencyKey
-  };
-});
+    planId: data.planId || data.plan_id,
+    currency: data.currency || 'INR',
+    paymentGateway: data.paymentGateway || data.payment_gateway || 'RAZORPAY'
+  }));
+
+export const verifyTopupSchema = z
+  .object({
+    orderId: optionalNonEmptyString(255),
+    order_id: optionalNonEmptyString(255),
+    gatewayOrderId: optionalNonEmptyString(255),
+    gateway_order_id: optionalNonEmptyString(255),
+    razorpay_order_id: optionalNonEmptyString(255),
+
+    paymentId: optionalNonEmptyString(255),
+    payment_id: optionalNonEmptyString(255),
+    gatewayPaymentId: optionalNonEmptyString(255),
+    gateway_payment_id: optionalNonEmptyString(255),
+    razorpay_payment_id: optionalNonEmptyString(255),
+
+    signature: optionalNonEmptyString(255),
+    razorpay_signature: optionalNonEmptyString(255),
+
+    amount: optionalPositiveAmount,
+    idempotencyKey: optionalNonEmptyString(150),
+    idempotency_key: optionalNonEmptyString(150)
+  })
+  .refine(
+    (data) => {
+      const hasOrder = !!(
+        data.orderId ||
+        data.order_id ||
+        data.gatewayOrderId ||
+        data.gateway_order_id ||
+        data.razorpay_order_id
+      );
+      const hasPayment = !!(
+        data.paymentId ||
+        data.payment_id ||
+        data.gatewayPaymentId ||
+        data.gateway_payment_id ||
+        data.razorpay_payment_id
+      );
+      return hasOrder && hasPayment;
+    },
+    {
+      message:
+        'Order ID (orderId, order_id, gateway_order_id, or razorpay_order_id) and Payment ID (paymentId, payment_id, gateway_payment_id, or razorpay_payment_id) are required',
+      path: ['orderId']
+    }
+  )
+  .transform((data) => {
+    const resolvedOrderId = (
+      data.orderId ||
+      data.order_id ||
+      data.gatewayOrderId ||
+      data.gateway_order_id ||
+      data.razorpay_order_id
+    )!.trim();
+    const resolvedPaymentId = (
+      data.paymentId ||
+      data.payment_id ||
+      data.gatewayPaymentId ||
+      data.gateway_payment_id ||
+      data.razorpay_payment_id
+    )!.trim();
+    const resolvedSignature = data.signature || data.razorpay_signature;
+    const resolvedIdempotencyKey = data.idempotencyKey || data.idempotency_key;
+
+    return {
+      orderId: resolvedOrderId,
+      paymentId: resolvedPaymentId,
+      razorpay_order_id: resolvedOrderId,
+      razorpay_payment_id: resolvedPaymentId,
+      signature: resolvedSignature,
+      razorpay_signature: resolvedSignature,
+      amount: data.amount,
+      idempotencyKey: resolvedIdempotencyKey,
+      idempotency_key: resolvedIdempotencyKey
+    };
+  });
 
 export const walletTransactionQuerySchema = z.object({
   page: z.string().optional().transform(v => (v ? parseInt(v, 10) : 1)),

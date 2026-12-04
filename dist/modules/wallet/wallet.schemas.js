@@ -2,41 +2,91 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.reviewRefundSchema = exports.adminBlockSchema = exports.adminAdjustmentSchema = exports.createRefundRequestSchema = exports.releaseHoldSchema = exports.captureHoldSchema = exports.createHoldSchema = exports.walletStatementQuerySchema = exports.walletTransactionQuerySchema = exports.verifyTopupSchema = exports.topupOrderSchema = void 0;
 const zod_1 = require("zod");
-exports.topupOrderSchema = zod_1.z.object({
-    amount: zod_1.z.coerce.number().positive('Amount must be positive').max(100000, 'Maximum topup is ₹1,00,000').optional(),
-    planId: zod_1.z.string().uuid().optional(),
-    currency: zod_1.z.string().default('INR'),
-    paymentGateway: zod_1.z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).default('RAZORPAY')
-}).refine(data => {
-    return data.amount !== undefined || data.planId !== undefined;
+const emptyToUndefined = (val) => {
+    if (val === null || val === undefined)
+        return undefined;
+    if (typeof val === 'string' && val.trim() === '')
+        return undefined;
+    return val;
+};
+const optionalNonEmptyString = (maxLength) => zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().trim().min(1).max(maxLength).optional());
+const optionalPositiveAmount = zod_1.z.preprocess(emptyToUndefined, zod_1.z.coerce.number().positive('Amount must be positive').optional());
+const optionalGatewayEnum = zod_1.z.preprocess((val) => {
+    const cleaned = emptyToUndefined(val);
+    return typeof cleaned === 'string' ? cleaned.trim().toUpperCase() : cleaned;
+}, zod_1.z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).optional());
+exports.topupOrderSchema = zod_1.z
+    .object({
+    amount: zod_1.z.preprocess(emptyToUndefined, zod_1.z.coerce
+        .number()
+        .positive('Amount must be positive')
+        .max(100000, 'Maximum topup is ₹1,00,000')
+        .optional()),
+    planId: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().trim().uuid('planId must be a valid UUID').optional()),
+    plan_id: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().trim().uuid('plan_id must be a valid UUID').optional()),
+    currency: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().trim().toUpperCase().default('INR')),
+    paymentGateway: optionalGatewayEnum,
+    payment_gateway: optionalGatewayEnum
+})
+    .refine((data) => {
+    return data.amount !== undefined || data.planId !== undefined || data.plan_id !== undefined;
 }, {
     message: 'Either amount or planId must be provided',
     path: ['amount']
-});
-exports.verifyTopupSchema = zod_1.z.object({
-    orderId: zod_1.z.string().min(1).max(255).optional(),
-    order_id: zod_1.z.string().min(1).max(255).optional(),
-    razorpay_order_id: zod_1.z.string().min(1).max(255).optional(),
-    paymentId: zod_1.z.string().min(1).max(255).optional(),
-    payment_id: zod_1.z.string().min(1).max(255).optional(),
-    razorpay_payment_id: zod_1.z.string().min(1).max(255).optional(),
-    signature: zod_1.z.string().max(255).optional(),
-    razorpay_signature: zod_1.z.string().max(255).optional(),
-    amount: zod_1.z.coerce.number().positive('Amount must be positive').optional(),
-    idempotencyKey: zod_1.z.string().max(150).optional(),
-    idempotency_key: zod_1.z.string().max(150).optional()
-}).refine(data => {
-    const hasOrder = !!(data.orderId || data.order_id || data.razorpay_order_id);
-    const hasPayment = !!(data.paymentId || data.payment_id || data.razorpay_payment_id);
+})
+    .transform((data) => ({
+    amount: data.amount,
+    planId: data.planId || data.plan_id,
+    currency: data.currency || 'INR',
+    paymentGateway: data.paymentGateway || data.payment_gateway || 'RAZORPAY'
+}));
+exports.verifyTopupSchema = zod_1.z
+    .object({
+    orderId: optionalNonEmptyString(255),
+    order_id: optionalNonEmptyString(255),
+    gatewayOrderId: optionalNonEmptyString(255),
+    gateway_order_id: optionalNonEmptyString(255),
+    razorpay_order_id: optionalNonEmptyString(255),
+    paymentId: optionalNonEmptyString(255),
+    payment_id: optionalNonEmptyString(255),
+    gatewayPaymentId: optionalNonEmptyString(255),
+    gateway_payment_id: optionalNonEmptyString(255),
+    razorpay_payment_id: optionalNonEmptyString(255),
+    signature: optionalNonEmptyString(255),
+    razorpay_signature: optionalNonEmptyString(255),
+    amount: optionalPositiveAmount,
+    idempotencyKey: optionalNonEmptyString(150),
+    idempotency_key: optionalNonEmptyString(150)
+})
+    .refine((data) => {
+    const hasOrder = !!(data.orderId ||
+        data.order_id ||
+        data.gatewayOrderId ||
+        data.gateway_order_id ||
+        data.razorpay_order_id);
+    const hasPayment = !!(data.paymentId ||
+        data.payment_id ||
+        data.gatewayPaymentId ||
+        data.gateway_payment_id ||
+        data.razorpay_payment_id);
     return hasOrder && hasPayment;
 }, {
-    message: 'Order ID (orderId or razorpay_order_id) and Payment ID (paymentId or razorpay_payment_id) are required',
+    message: 'Order ID (orderId, order_id, gateway_order_id, or razorpay_order_id) and Payment ID (paymentId, payment_id, gateway_payment_id, or razorpay_payment_id) are required',
     path: ['orderId']
-}).transform(data => {
-    const resolvedOrderId = (data.orderId || data.order_id || data.razorpay_order_id).trim();
-    const resolvedPaymentId = (data.paymentId || data.payment_id || data.razorpay_payment_id).trim();
+})
+    .transform((data) => {
+    const resolvedOrderId = (data.orderId ||
+        data.order_id ||
+        data.gatewayOrderId ||
+        data.gateway_order_id ||
+        data.razorpay_order_id).trim();
+    const resolvedPaymentId = (data.paymentId ||
+        data.payment_id ||
+        data.gatewayPaymentId ||
+        data.gateway_payment_id ||
+        data.razorpay_payment_id).trim();
     const resolvedSignature = data.signature || data.razorpay_signature;
-    const resolvedIdempotencyKey = data.idempotencyKey || data.idempotency_key || `topup:${resolvedOrderId}:${resolvedPaymentId}`;
+    const resolvedIdempotencyKey = data.idempotencyKey || data.idempotency_key;
     return {
         orderId: resolvedOrderId,
         paymentId: resolvedPaymentId,

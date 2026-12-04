@@ -214,7 +214,7 @@ class WalletController {
         }
     }
     /**
-     * Top-up & Chat (Backward Compatibility)
+     * 18. GET /api/v1/wallet/chat-transactions: User-wise Chat Consultation Transactions
      */
     async getChatTransactions(req, res, next) {
         try {
@@ -222,24 +222,6 @@ class WalletController {
             const limit = req.query.limit ? parseInt(req.query.limit, 10) : 10;
             const result = await wallet_service_1.walletService.getChatTransactions(req.user.userId, { page, limit });
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'User chat transaction history retrieved successfully', req.traceId));
-        }
-        catch (error) {
-            next(error);
-        }
-    }
-    async createTopupOrder(req, res, next) {
-        try {
-            const result = await wallet_service_1.walletService.createTopupOrder(req.user.userId, req.body);
-            res.status(201).json((0, api_response_1.createSuccessResponse)(result, 'Top-up order created successfully', req.traceId));
-        }
-        catch (error) {
-            next(error);
-        }
-    }
-    async verifyTopupPayment(req, res, next) {
-        try {
-            const result = await wallet_service_1.walletService.verifyTopupPayment(req.user.userId, req.body);
-            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Top-up payment verified and credited to wallet', req.traceId));
         }
         catch (error) {
             next(error);

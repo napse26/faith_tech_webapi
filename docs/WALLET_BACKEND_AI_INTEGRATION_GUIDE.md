@@ -593,7 +593,7 @@ sequenceDiagram
 ```
 
 #### C1. Create Payment / Recharge Order
-- **Endpoint:** `POST /api/v1/payments/orders` *(Legacy alias: `POST /api/v1/wallet/topup/order`)*
+- **Endpoint:** `POST /api/v1/payments/orders`
 - **Auth:** `Bearer <token>`
 - **Request Body** *(pass EITHER `planId` OR `amount`; if `planId` is passed, backend resolves `amount` and `bonusAmount` from DB)*:
   ```json
@@ -632,9 +632,9 @@ sequenceDiagram
   ```
 
 #### C2. Verify Payment & Credit Wallet
-- **Endpoint:** `POST /api/v1/payments/verify` *(Legacy alias: `POST /api/v1/wallet/topup/verify`)*
+- **Endpoint:** `POST /api/v1/payments/verify`
 - **Auth:** `Bearer <token>`
-- **Request Body:** Accepts camelCase (`orderId`, `paymentId`, `signature`, `idempotencyKey`), snake_case (`order_id`, `payment_id`, `idempotency_key`), OR Razorpay native keys (`razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature`).
+- **Request Body:** Accepts camelCase (`orderId`, `gatewayOrderId`, `paymentId`, `gatewayPaymentId`, `signature`, `idempotencyKey`), snake_case (`order_id`, `gateway_order_id`, `payment_id`, `gateway_payment_id`, `idempotency_key`), OR Razorpay native keys (`razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature`). `amount` is optional and validated against the order amount if provided.
   ```json
   {
     "orderId": "ORDER_1796152000123_A1B2C3",

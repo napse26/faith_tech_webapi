@@ -3,8 +3,6 @@ import { walletController } from './wallet.controller';
 import { authenticate } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
-  topupOrderSchema,
-  verifyTopupSchema,
   walletTransactionQuerySchema,
   walletStatementQuerySchema,
   createHoldSchema,
@@ -47,9 +45,5 @@ router.post('/refund-requests', validate({ body: createRefundRequestSchema }), w
 router.get('/refund-requests', walletController.getRefundRequests);
 router.get('/refund-requests/:id', walletController.getRefundRequestDetails);
 router.post('/refund-requests/:id/cancel', walletController.cancelRefundRequest);
-
-// 6. Topup Payment Lifecycle (Backward Compatibility)
-router.post('/topup/order', validate({ body: topupOrderSchema }), walletController.createTopupOrder);
-router.post('/topup/verify', validate({ body: verifyTopupSchema }), walletController.verifyTopupPayment);
 
 export const walletRoutes = router;
