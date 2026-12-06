@@ -2,6 +2,7 @@ import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
 import { appCache } from '../../common/utils/cache';
 import { refundService } from '../refunds/services/refund.service';
+import { walletService } from '../wallet/wallet.service';
 import {
   GenerateQuoteDto,
   CreateBookingDto,
@@ -253,9 +254,106 @@ export class PoojaService {
     });
   }
 
+  async getCommonContent() {
+    const cacheKey = 'poojas:public:common-content';
+    return appCache.getOrSet(cacheKey, 300, async () => {
+      const defaultParticipationSteps = [
+        {
+          stepNumber: 1,
+          title: 'Select Puja',
+          description: 'Select a puja package and bhet daan options such as vastra daan, gau seva, brahman bhojan etc.'
+        },
+        {
+          stepNumber: 2,
+          title: 'Pay Dakshina',
+          description: 'Securely pay your dakshina using UPI, Card, Net Banking or DharmaDarshan Wallet.'
+        },
+        {
+          stepNumber: 3,
+          title: 'Fill Sankalp Form',
+          description: 'Enter offering name(s), gotra, prasad delivery address & puja wish.'
+        },
+        {
+          stepNumber: 4,
+          title: 'On Puja Date – Watch Puja Video',
+          description: 'Short darshan video will be shared on Puja tithi. Full video with name-gotra will be sent on WhatsApp within 3-5 days.'
+        },
+        {
+          stepNumber: 5,
+          title: 'Prasad Delivered at Home',
+          description: 'Authentic consecrated prasad from the temple will be delivered within 7 - 10 days.'
+        }
+      ];
+
+      const defaultFaqs = [
+        {
+          id: 'faq-1',
+          question: 'How does online puja booking work on DharmaDarshan?',
+          answer: 'Choose your preferred puja and package, complete your dakshina payment securely, and submit your family Name & Gotra in the Sankalp form. Our verified temple Acharyas perform the Vedic ritual on your behalf and share the darshan video with you.'
+        },
+        {
+          id: 'faq-2',
+          question: 'Will I receive prasad at home after the puja?',
+          answer: 'Yes. Authentic consecrated temple prasad, sacred kumkum, raksha sutra, and holy Gangajal are packed carefully after the ritual and delivered to your address via Speed Post within 7–10 days.'
+        },
+        {
+          id: 'faq-3',
+          question: 'Who performs the puja and is it authentic?',
+          answer: 'Every puja on DharmaDarshan is performed by verified, authorized Vedic Acharyas affiliated with renowned temples following strict Agamic and Shastric traditions. Your Name and Gotra are recited aloud during Sankalp.'
+        },
+        {
+          id: 'faq-4',
+          question: 'Can I book a puja for someone else?',
+          answer: 'Yes! You can easily book a puja for your parents, spouse, children, or loved ones. Simply enter their Name, Gotra, and preferred prasad delivery address in the Sankalp form during checkout.'
+        },
+        {
+          id: 'faq-5',
+          question: 'What payment methods are accepted?',
+          answer: 'DharmaDarshan accepts UPI, credit cards, debit cards, net banking, and DharmaDarshan Wallet. All transactions are processed through a secure payment gateway with full encryption.'
+        }
+      ];
+
+      try {
+        const [dbSteps, dbFaqs] = await Promise.all([
+          prisma.pooja_participation_steps.findMany({
+            where: { pooja_id: null, is_active: true },
+            orderBy: [{ sort_order: 'asc' }, { step_number: 'asc' }]
+          }),
+          prisma.pooja_faqs.findMany({
+            where: { pooja_id: null, is_active: true },
+            orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }]
+          })
+        ]);
+
+        return {
+          participationSteps: dbSteps.length > 0
+            ? dbSteps.map(s => ({
+                id: s.step_id,
+                stepNumber: s.step_number,
+                title: s.title,
+                description: s.description
+              }))
+            : defaultParticipationSteps,
+          faqs: dbFaqs.length > 0
+            ? dbFaqs.map(f => ({
+                id: f.faq_id,
+                question: f.question,
+                answer: f.answer
+              }))
+            : defaultFaqs
+        };
+      } catch {
+        return {
+          participationSteps: defaultParticipationSteps,
+          faqs: defaultFaqs
+        };
+      }
+    });
+  }
+
   async getPoojaDetails(idOrSlug: string) {
     const cacheKey = `poojas:public:detail:${idOrSlug}`;
-    return appCache.getOrSet(cacheKey, 30, async () => {
+    return appCache.getOrSet(cacheKey, 60, async () => {
       return this.loadPoojaDetails(idOrSlug);
     });
   }
@@ -289,7 +387,7 @@ export class PoojaService {
         common_reviews: {
           where: { review_type: 'POOJA', review_status: 'APPROVED' },
           orderBy: { created_at: 'desc' },
-          take: 3
+          take: 5
         }
       }
     });
@@ -303,26 +401,40 @@ export class PoojaService {
       : 0;
 
     let timing = 'Choose your preferred date & time';
-    let nextCommenceDate = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 3 * 3600 * 1000 + 10 * 60 * 1000);
+    const nowMs = Date.now();
+    let nextCommenceDate = new Date(nowMs + 24 * 60 * 60 * 1000);
     if (pooja.is_scheduled && pooja.pooja_slots.length > 0) {
-      const s = pooja.pooja_slots[0];
-      const slotDateStr = s.slot_date.toLocaleDateString('en-GB', {
+      const parseSlotStart = (slot: typeof pooja.pooja_slots[number]): Date => {
+        const slotDatePart = slot.slot_date.toISOString().split('T')[0];
+        const normalizedTime = slot.start_time.length === 5 ? `${slot.start_time}:00` : slot.start_time;
+        const parsed = new Date(`${slotDatePart}T${normalizedTime}+05:30`);
+        return Number.isNaN(parsed.getTime()) ? new Date(nowMs + 6 * 3600 * 1000) : parsed;
+      };
+
+      const futureSlot = pooja.pooja_slots.find((slot) => parseSlotStart(slot).getTime() > nowMs);
+      const chosenSlot = futureSlot || pooja.pooja_slots[0];
+      let candidateDate = parseSlotStart(chosenSlot);
+      while (candidateDate.getTime() <= nowMs) {
+        candidateDate = new Date(candidateDate.getTime() + 24 * 60 * 60 * 1000);
+      }
+      nextCommenceDate = candidateDate;
+
+      const slotDateStr = nextCommenceDate.toLocaleDateString('en-GB', {
         day: '2-digit',
         month: 'short',
         year: 'numeric'
       });
-      timing = `${slotDateStr} | ${s.start_time.slice(0, 5)} - ${s.end_time.slice(0, 5)}`;
-      try {
-        const slotDatePart = s.slot_date.toISOString().split('T')[0];
-        nextCommenceDate = new Date(`${slotDatePart}T${s.start_time}`);
-      } catch {
-        // default
-      }
+      timing = `${slotDateStr} | ${chosenSlot.start_time.slice(0, 5)} - ${chosenSlot.end_time.slice(0, 5)}`;
     } else if (pooja.is_scheduled) {
-      timing = 'Today • 06:00 PM - 07:30 PM';
+      timing = 'Upcoming Muhurat • 06:00 PM - 07:30 PM';
+      const todayEvening = new Date();
+      todayEvening.setHours(18, 0, 0, 0);
+      nextCommenceDate = todayEvening.getTime() > nowMs
+        ? todayEvening
+        : new Date(todayEvening.getTime() + 24 * 60 * 60 * 1000);
     }
 
-    const msUntilCommence = Math.max(0, nextCommenceDate.getTime() - Date.now());
+    const msUntilCommence = Math.max(0, nextCommenceDate.getTime() - nowMs);
     const days = Math.floor(msUntilCommence / (24 * 3600 * 1000));
     const hours = Math.floor((msUntilCommence % (24 * 3600 * 1000)) / (3600 * 1000));
     const minutes = Math.floor((msUntilCommence % (3600 * 1000)) / (60 * 1000));
@@ -432,21 +544,117 @@ export class PoojaService {
         (pkg.max_devotees ?? 4) <= 4 ? 'FAMILY' : 'JOINT_FAMILY_BHOG'
       );
       const includesBhog = packageCode === 'JOINT_FAMILY_BHOG' || pkg.title.toLowerCase().includes('bhog');
+      const regularPrice = Number(pkg.price);
+      const offerPrice = Number(pkg.discount_price ?? pkg.price);
+      const maxDevotees = Math.max(1, pkg.max_devotees ?? (packageCode === 'INDIVIDUAL' ? 1 : packageCode === 'PARTNER' ? 2 : packageCode === 'FAMILY' ? 4 : 6));
+      const savingsAmount = Math.max(0, regularPrice - offerPrice);
+      const perDevoteePrice = Math.round(offerPrice / maxDevotees);
+      const badge =
+        packageCode === 'PARTNER' ? 'Most Chosen' :
+        (packageCode === 'JOINT_FAMILY_BHOG' || maxDevotees >= 6) ? 'Best Value' :
+        undefined;
+
       return {
         packageId: pkg.package_id,
         packageCode,
         title: pkg.title,
         description: pkg.description,
-        price: Number(pkg.price),
-        discountPrice: Number(pkg.discount_price ?? pkg.price),
+        price: regularPrice,
+        discountPrice: offerPrice,
+        regularPrice,
+        offerPrice,
+        savingsAmount,
+        perDevoteePrice,
+        badge,
         durationMinutes: pkg.duration_minutes,
-        maxDevotees: pkg.max_devotees,
+        maxDevotees,
         includesBhog,
         samagriIncluded: pkg.samagri_included,
         priestLevel: pkg.priest_level,
-        deliveryMode: pkg.delivery_mode
+        deliveryMode: pkg.delivery_mode,
+        highlights: [
+          'FREE prasad delivery to your home',
+          includesBhog ? 'Sacred Bhog & Vedic Sankalp vidhi' : 'Complete Vedic Sankalp vidhi'
+        ],
+        inclusions: [
+          `${maxDevotees === 1 ? 'Personal Sankalp for 1 devotee' : `Family Sankalp for up to ${maxDevotees} members`}`,
+          'Full puja video shared with you',
+          'Live updates via WhatsApp',
+          'Divine protection & blessings for your household',
+          ...(includesBhog ? ['Sacred Temple Bhog offering included'] : []),
+          'Blessed Prasad delivered to your home'
+        ]
       };
     });
+
+    const commonContent = await this.getCommonContent();
+
+    const defaultWhyTitles = [
+      { title: 'Removes Planetary Doshas', iconKey: 'shield' },
+      { title: 'Career & Financial Prosperity', iconKey: 'prosperity' },
+      { title: 'Fulfilling Long Pending Wishes', iconKey: 'wishes' },
+      { title: 'Spiritual Protection & Peace', iconKey: 'peace' }
+    ];
+
+    const rawWhyPerform = Array.isArray((pooja as any).why_perform_items)
+      ? ((pooja as any).why_perform_items as any[])
+      : [];
+
+    const whyPerformItems = rawWhyPerform.length > 0
+      ? rawWhyPerform
+      : (pooja.benefits || []).map((benefit, idx) => {
+          const preset = defaultWhyTitles[idx % defaultWhyTitles.length];
+          const parts = benefit.split(':');
+          return {
+            title: parts.length > 1 ? parts[0].trim() : preset.title,
+            description: parts.length > 1 ? parts.slice(1).join(':').trim() : benefit,
+            iconKey: preset.iconKey
+          };
+        });
+
+    const priestCity =
+      (priest as any).city ||
+      (priest.temple_affiliation?.split(',')[1]?.trim()) ||
+      (pooja.temple_location?.split(',')[0]?.trim()) ||
+      'Varanasi';
+    const verifiedSinceYear = (priest as any).verified_since_year ?? 2024;
+    const totalPujasPerformed =
+      (priest as any).total_pujas_performed ??
+      (500 + (priest.experience_years ?? 15) * 45);
+    const priestAvatarUrl =
+      (priest as any).avatar_url ||
+      'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=200&q=80';
+
+    let resolvedAstrologerId: string | null = (priest as any).astrologer_id
+      ? String((priest as any).astrologer_id)
+      : null;
+    if (!resolvedAstrologerId && (priest as any).user_id) {
+      const linkedAstro = await prisma.astrologers.findUnique({
+        where: { user_id: (priest as any).user_id },
+        select: { astrologer_id: true }
+      });
+      if (linkedAstro) {
+        resolvedAstrologerId = linkedAstro.astrologer_id.toString();
+      }
+    }
+    if (!resolvedAstrologerId) {
+      const fallbackAstro = await prisma.astrologers.findFirst({
+        where: { is_verified: true },
+        orderBy: [{ avg_rating: 'desc' }, { astrologer_id: 'asc' }],
+        select: { astrologer_id: true }
+      });
+      if (fallbackAstro) {
+        resolvedAstrologerId = fallbackAstro.astrologer_id.toString();
+      }
+    }
+
+    const aboutMandir =
+      (pooja as any).about_mandir ||
+      `${pooja.temple_name || 'This sacred temple'} in ${pooja.temple_location || 'India'} is a revered pilgrimage center where authentic Vedic rituals have been performed by generations of learned Acharyas.`;
+    const aboutBhagwan =
+      (pooja as any).about_bhagwan ||
+      pooja.significance ||
+      'Performing this sacred ritual with pure devotion invokes divine grace, removes karmic obstacles, and bestows health, harmony, and prosperity upon the devotee and their family.';
 
     return {
       poojaId: pooja.pooja_id,
@@ -474,12 +682,17 @@ export class PoojaService {
       liveStreamingAvailable: pooja.live_streaming_available ?? true,
       priest: {
         priestId: priest.priest_id,
+        astrologerId: resolvedAstrologerId,
         name: priest.name,
-        qualification: priest.qualification || 'Chief Priest, Kashi Ghat',
+        qualification: priest.qualification || 'Vedic Acharya',
+        city: priestCity,
         rating: Number(priest.rating ?? 4.98),
         experienceYears: priest.experience_years ?? 15,
+        isVerified: (priest as any).is_verified ?? true,
+        verifiedSinceYear,
+        totalPujasPerformed,
         templeAffiliation: priest.temple_affiliation || 'Kashi Vishwanath Temple',
-        avatarUrl: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=200&q=80',
+        avatarUrl: priestAvatarUrl,
         viewAcharyaLink: `/api/v1/poojas/priests/${priest.priest_id}`
       },
       timer: {
@@ -491,6 +704,7 @@ export class PoojaService {
         isCommenced: msUntilCommence === 0
       },
       benefits: pooja.benefits || [],
+      whyPerformItems,
       includedItems: (Array.isArray(pooja.included_items) && (pooja.included_items as any[]).length > 0)
         ? pooja.included_items
         : defaultIncludedItems,
@@ -499,7 +713,16 @@ export class PoojaService {
         : defaultGallery,
       description: pooja.description,
       significance: pooja.significance,
+      aboutSection: {
+        title: 'About - Puja, Mandir & Bhagwan',
+        summary: pooja.description,
+        aboutMandir,
+        aboutBhagwan,
+        significance: pooja.significance
+      },
       poojaProcess,
+      participationSteps: commonContent.participationSteps,
+      faqs: commonContent.faqs,
       packages: formattedPackages,
       addons: pooja.pooja_addons.map(a => ({
         addonId: a.addon_id,
@@ -523,46 +746,66 @@ export class PoojaService {
   }
 
   async getCheckoutContext(userId: bigint, poojaId: string) {
-    const pooja = await prisma.poojas.findUnique({
-      where: { pooja_id: poojaId },
-      include: {
-        pooja_packages: {
-          where: { is_active: true },
-          orderBy: { price: 'asc' }
-        },
-        pooja_addons: {
-          where: { is_active: true },
-          orderBy: { price: 'asc' }
-        },
-        pooja_slots: {
-          where: {
-            is_active: true,
-            slot_date: { gte: new Date(new Date().setHours(0, 0, 0, 0)) }
+    const todayStart = new Date(new Date().setHours(0, 0, 0, 0));
+    const [pooja, user, liveWallet, familyProfiles] = await Promise.all([
+      prisma.poojas.findUnique({
+        where: { pooja_id: poojaId },
+        include: {
+          pooja_packages: {
+            where: { is_active: true },
+            orderBy: { price: 'asc' }
           },
-          orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }]
+          pooja_addons: {
+            where: { is_active: true },
+            orderBy: { price: 'asc' }
+          },
+          pooja_slots: {
+            where: {
+              is_active: true,
+              slot_date: { gte: todayStart }
+            },
+            orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
+            take: 10
+          }
         }
-      }
-    });
+      }),
+      prisma.users.findUnique({
+        where: { user_id: userId },
+        select: {
+          user_id: true,
+          full_name: true,
+          mobile_no: true,
+          email: true,
+          wallet_balance: true
+        }
+      }),
+      walletService.getBalance(userId).catch(() => null),
+      prisma.kundli_profiles.findMany({
+        where: { user_id: userId, is_active: true },
+        orderBy: [{ is_default: 'desc' }, { created_on: 'asc' }]
+      })
+    ]);
 
     if (!pooja) {
       throw new NotFoundError('Pooja not found', 'POOJA_NOT_FOUND');
     }
 
-    const user = await prisma.users.findUnique({
-      where: { user_id: userId },
-      select: {
-        user_id: true,
-        full_name: true,
-        mobile_no: true,
-        email: true,
-        wallet_balance: true
-      }
-    });
+    const availableWalletBalance =
+      liveWallet !== null ? Number(liveWallet.available_balance) : Number(user?.wallet_balance ?? 0);
 
-    const familyProfiles = await prisma.kundli_profiles.findMany({
-      where: { user_id: userId, is_active: true },
-      orderBy: [{ is_default: 'desc' }, { created_on: 'asc' }]
-    });
+    const mergedFamilyMembers = familyProfiles.map(f => ({
+      profileId: f.kundli_profile_id.toString(),
+      name: f.person_name,
+      relationship: f.relationship || 'FAMILY_MEMBER',
+      gender: f.gender,
+      gotra: null,
+      rashi: null,
+      nakshatra: null,
+      dateOfBirth: f.date_of_birth ? f.date_of_birth.toISOString().split('T')[0] : null,
+      timeOfBirth: f.time_of_birth ? f.time_of_birth.toISOString().slice(11, 19) : null,
+      placeOfBirth: f.place_of_birth,
+      isDefault: f.is_default
+    }));
 
     return {
       pooja: {
@@ -574,12 +817,15 @@ export class PoojaService {
         isScheduled: pooja.is_scheduled ?? true,
         packages: pooja.pooja_packages.map(pkg => ({
           packageId: pkg.package_id,
+          packageCode: (pkg as any).package_code || (pkg.max_devotees === 1 ? 'INDIVIDUAL' : pkg.max_devotees === 2 ? 'PARTNER' : (pkg.max_devotees ?? 4) <= 4 ? 'FAMILY' : 'JOINT_FAMILY_BHOG'),
           title: pkg.title,
           description: pkg.description,
           price: Number(pkg.price),
           discountPrice: Number(pkg.discount_price ?? pkg.price),
+          regularPrice: Number(pkg.price),
+          offerPrice: Number(pkg.discount_price ?? pkg.price),
           durationMinutes: pkg.duration_minutes,
-          maxDevotees: pkg.max_devotees,
+          maxDevotees: pkg.max_devotees ?? 1,
           samagriIncluded: pkg.samagri_included
         })),
         addons: pooja.pooja_addons.map(a => ({
@@ -598,7 +844,9 @@ export class PoojaService {
         }))
       },
       userWallet: {
-        balance: Number(user?.wallet_balance ?? 0),
+        balance: availableWalletBalance,
+        totalBalance: liveWallet !== null ? Number(liveWallet.total_balance) : availableWalletBalance,
+        heldBalance: liveWallet !== null ? Number(liveWallet.held_balance) : 0,
         currency: 'INR'
       },
       primaryDevotee: {
@@ -606,16 +854,7 @@ export class PoojaService {
         mobileNo: user?.mobile_no || '',
         email: user?.email || ''
       },
-      familyMembers: familyProfiles.map(f => ({
-        profileId: f.kundli_profile_id.toString(),
-        name: f.person_name,
-        relationship: f.relationship || 'FAMILY_MEMBER',
-        gender: f.gender,
-        dateOfBirth: f.date_of_birth ? f.date_of_birth.toISOString().split('T')[0] : null,
-        timeOfBirth: f.time_of_birth ? f.time_of_birth.toISOString().slice(11, 19) : null,
-        placeOfBirth: f.place_of_birth,
-        isDefault: f.is_default
-      }))
+      familyMembers: mergedFamilyMembers
     };
   }
 
@@ -848,36 +1087,52 @@ export class PoojaService {
     let scheduledTime: string | null = null;
 
     if (isScheduled) {
-      if (!dto.slotId) {
-        throw new BadRequestError('slotId is required for scheduled poojas', 'SLOT_REQUIRED');
-      }
+      if (dto.slotId) {
+        resolvedSlot = await prisma.pooja_slots.findFirst({
+          where: {
+            slot_id: dto.slotId,
+            pooja_id: dto.poojaId,
+            is_active: true
+          }
+        });
 
-      resolvedSlot = await prisma.pooja_slots.findFirst({
-        where: {
-          slot_id: dto.slotId,
-          pooja_id: dto.poojaId,
-          is_active: true
+        if (!resolvedSlot) {
+          throw new NotFoundError('Selected pooja slot not found or inactive', 'SLOT_NOT_FOUND');
         }
-      });
 
-      if (!resolvedSlot) {
-        throw new NotFoundError('Selected pooja slot not found or inactive', 'SLOT_NOT_FOUND');
+        const maxCap = resolvedSlot.max_capacity ?? 5;
+        const booked = resolvedSlot.booked_count ?? 0;
+        if (booked >= maxCap || resolvedSlot.status === 'FULL') {
+          throw new BadRequestError('Selected time slot is already fully booked', 'SLOT_FULL');
+        }
+      } else {
+        const upcomingSlots = await prisma.pooja_slots.findMany({
+          where: {
+            pooja_id: dto.poojaId,
+            is_active: true,
+            status: { not: 'FULL' },
+            slot_date: { gte: new Date(new Date().setHours(0, 0, 0, 0)) }
+          },
+          orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
+          take: 5
+        });
+        resolvedSlot = upcomingSlots.find(s => (s.booked_count ?? 0) < (s.max_capacity ?? 5)) || null;
       }
 
-      const maxCap = resolvedSlot.max_capacity ?? 5;
-      const booked = resolvedSlot.booked_count ?? 0;
-      if (booked >= maxCap || resolvedSlot.status === 'FULL') {
-        throw new BadRequestError('Selected time slot is already fully booked', 'SLOT_FULL');
+      if (resolvedSlot) {
+        scheduledDate = resolvedSlot.slot_date;
+        scheduledTime = `${resolvedSlot.start_time.slice(0, 5)} - ${resolvedSlot.end_time.slice(0, 5)}`;
+      } else {
+        const fallbackDate = dto.preferredDate
+          ? new Date(dto.preferredDate)
+          : new Date(Date.now() + 24 * 60 * 60 * 1000);
+        scheduledDate = fallbackDate;
+        scheduledTime = dto.preferredTime || '09:00 - 11:00';
       }
-
-      scheduledDate = resolvedSlot.slot_date;
-      scheduledTime = `${resolvedSlot.start_time.slice(0, 5)} - ${resolvedSlot.end_time.slice(0, 5)}`;
     } else {
-      // Personal / Unscheduled Pooja: Devotee selects their own date & time
-      if (!dto.preferredDate) {
-        throw new BadRequestError('preferredDate (YYYY-MM-DD) is required for personal poojas', 'PREFERRED_DATE_REQUIRED');
-      }
-      scheduledDate = new Date(dto.preferredDate);
+      scheduledDate = dto.preferredDate
+        ? new Date(dto.preferredDate)
+        : new Date(Date.now() + 24 * 60 * 60 * 1000);
       scheduledTime = dto.preferredTime || '10:00 AM';
     }
 
@@ -1410,6 +1665,22 @@ export class PoojaService {
     const txId = dto.transactionId ?? `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const priceObj = booking.price_snapshot as any;
     const paidAmount = Number(priceObj?.totalPrice ?? 0);
+    const paymentMethod = (dto.paymentMethod || 'WALLET').toUpperCase();
+
+    let walletBalanceAfter: number | undefined;
+    if (paidAmount > 0 && paymentMethod === 'WALLET') {
+      const debitRes = await walletService.debit({
+        userId,
+        amount: paidAmount,
+        transactionType: 'DEBIT',
+        referenceNo: booking.booking_number,
+        referenceType: 'POOJA_BOOKING',
+        referenceId: bookingId,
+        idempotencyKey: `pooja-booking-pay-${bookingId}`,
+        remarks: `Pooja Booking ${booking.booking_number}`
+      });
+      walletBalanceAfter = debitRes.balanceAfter;
+    }
 
     await prisma.$transaction(async (tx) => {
       await tx.pooja_bookings.update({
@@ -1428,7 +1699,7 @@ export class PoojaService {
             gateway_payment_id: txId,
             amount: paidAmount,
             payment_status: 'SUCCESS',
-            payment_method: dto.paymentMethod ?? 'UPI'
+            payment_method: paymentMethod
           }
         });
       }
@@ -1440,8 +1711,8 @@ export class PoojaService {
           to_status: 'CONFIRMED',
           actor_id: userId,
           actor_role: 'CUSTOMER',
-          reason: `Payment confirmed via ${dto.paymentMethod ?? 'UPI'} (Ref: ${txId})`,
-          metadata: { transactionId: txId, paymentMethod: dto.paymentMethod ?? 'UPI' }
+          reason: `Payment confirmed via ${paymentMethod} (Ref: ${txId})`,
+          metadata: { transactionId: txId, paymentMethod, walletBalanceAfter }
         }
       });
     });
@@ -1451,6 +1722,8 @@ export class PoojaService {
       bookingNumber: booking.booking_number,
       status: 'CONFIRMED',
       transactionId: txId,
+      paymentMethod,
+      walletBalanceAfter,
       message: 'Payment received successfully. Your pooja is confirmed!'
     };
   }

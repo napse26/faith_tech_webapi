@@ -10,6 +10,7 @@ const router = Router();
 // 1. PUBLIC CATALOG ENDPOINTS (Devotees / Customers / Public)
 // =========================================================================
 router.get('/categories', poojaController.getCategories);
+router.get('/common-content', poojaController.getCommonContent);
 router.get('/', poojaController.listPoojas);
 router.get('/priests', poojaController.listPriests);
 router.get('/priests/:priestId', poojaController.getPriestDetails);

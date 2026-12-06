@@ -16,6 +16,15 @@ class PoojaController {
             next(error);
         }
     }
+    async getCommonContent(req, res, next) {
+        try {
+            const content = await pooja_service_1.poojaService.getCommonContent();
+            res.status(200).json((0, api_response_1.createSuccessResponse)(content, 'Common pooja content retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     async listPoojas(req, res, next) {
         try {
             const page = req.query.page ? parseInt(req.query.page, 10) : 1;

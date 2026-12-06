@@ -11,6 +11,7 @@ const router = (0, express_1.Router)();
 // 1. PUBLIC CATALOG ENDPOINTS (Devotees / Customers / Public)
 // =========================================================================
 router.get('/categories', pooja_controller_1.poojaController.getCategories);
+router.get('/common-content', pooja_controller_1.poojaController.getCommonContent);
 router.get('/', pooja_controller_1.poojaController.listPoojas);
 router.get('/priests', pooja_controller_1.poojaController.listPriests);
 router.get('/priests/:priestId', pooja_controller_1.poojaController.getPriestDetails);

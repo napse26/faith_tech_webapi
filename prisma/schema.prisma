@@ -726,17 +726,22 @@ model poojas {
   tag                       String?          @db.VarChar(100)
   rating                    Decimal?         @default(4.90) @db.Decimal(3, 2)
   total_reviews             Int?             @default(0)
-  gallery_images            Json?            @default("[]")
-  included_items            Json?            @default("[]")
-  pooja_process             Json?            @default("[]")
-  total_participants        Int?             @default(1250)
-  primary_priest_id         String?          @db.Uuid
-  live_streaming_available  Boolean?         @default(true)
-  created_at                DateTime?        @default(now()) @db.Timestamptz(6)
-  updated_at                DateTime?        @default(now()) @db.Timestamptz(6)
+  gallery_images            Json?                       @default("[]")
+  included_items            Json?                       @default("[]")
+  pooja_process             Json?                       @default("[]")
+  why_perform_items         Json?                       @default("[]")
+  about_mandir              String?
+  about_bhagwan             String?
+  total_participants        Int?                        @default(1250)
+  primary_priest_id         String?                     @db.Uuid
+  live_streaming_available  Boolean?                    @default(true)
+  created_at                DateTime?                   @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime?                   @default(now()) @db.Timestamptz(6)
   pooja_addons              pooja_addons[]
   pooja_bookings            pooja_bookings[]
+  pooja_faqs                pooja_faqs[]
   pooja_packages            pooja_packages[]
+  pooja_participation_steps pooja_participation_steps[]
   pooja_quotes              pooja_quotes[]
   pooja_slots               pooja_slots[]
   common_reviews            common_reviews[]
@@ -747,21 +752,56 @@ model poojas {
   @@index([status], map: "idx_poojas_status")
 }
 
+model pooja_participation_steps {
+  step_id     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pooja_id    String?   @db.Uuid
+  step_number Int
+  title       String    @db.VarChar(160)
+  description String
+  is_active   Boolean?  @default(true)
+  sort_order  Int?      @default(0)
+  created_at  DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime? @default(now()) @db.Timestamptz(6)
+  poojas      poojas?   @relation(fields: [pooja_id], references: [pooja_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pooja_id, is_active, sort_order], map: "idx_pooja_participation_steps_lookup")
+}
+
+model pooja_faqs {
+  faq_id     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pooja_id   String?   @db.Uuid
+  question   String    @db.VarChar(300)
+  answer     String
+  is_active  Boolean?  @default(true)
+  sort_order Int?      @default(0)
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at DateTime? @default(now()) @db.Timestamptz(6)
+  poojas     poojas?   @relation(fields: [pooja_id], references: [pooja_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pooja_id, is_active, sort_order], map: "idx_pooja_faqs_lookup")
+}
+
 model priests {
-  priest_id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  user_id            BigInt?
-  name               String           @db.VarChar(150)
-  phone              String?          @db.VarChar(20)
-  email              String?          @db.VarChar(100)
-  qualification      String?          @db.VarChar(200)
-  temple_affiliation String?          @db.VarChar(200)
-  experience_years   Int?             @default(5)
-  rating             Decimal?         @default(5.0) @db.Decimal(3, 2)
-  is_active          Boolean?         @default(true)
-  created_at         DateTime?        @default(now()) @db.Timestamptz(6)
-  pooja_bookings     pooja_bookings[]
-  poojas             poojas[]         @relation("poojas_primary_priest")
-  users              users?           @relation(fields: [user_id], references: [user_id], onUpdate: NoAction)
+  priest_id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id               BigInt?
+  astrologer_id         BigInt?
+  name                  String           @db.VarChar(150)
+  phone                 String?          @db.VarChar(20)
+  email                 String?          @db.VarChar(100)
+  qualification         String?          @db.VarChar(200)
+  temple_affiliation    String?          @db.VarChar(200)
+  city                  String?          @db.VarChar(120)
+  experience_years      Int?             @default(5)
+  verified_since_year   Int?             @default(2024)
+  total_pujas_performed Int?             @default(500)
+  is_verified           Boolean?         @default(true)
+  avatar_url            String?          @db.VarChar(500)
+  rating                Decimal?         @default(5.0) @db.Decimal(3, 2)
+  is_active             Boolean?         @default(true)
+  created_at            DateTime?        @default(now()) @db.Timestamptz(6)
+  pooja_bookings        pooja_bookings[]
+  poojas                poojas[]         @relation("poojas_primary_priest")
+  users                 users?           @relation(fields: [user_id], references: [user_id], onUpdate: NoAction)
 }
 
 model referrals {
