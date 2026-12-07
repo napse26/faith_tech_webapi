@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError } from '../../common/errors/app-error';
 import { generateAgoraRtcToken } from './agora-token.util';
+import { presenceService } from '../astrologer-presence/services/presence.service';
 import {
   CallActionInput,
   ConsultationSettingsInput,
@@ -485,6 +486,12 @@ export class PartnerService {
         updated_on: new Date(),
       },
     });
+
+    if (input.isOnline !== undefined) {
+      await presenceService
+        .updateAvailability(userId, { isAvailable: input.isOnline })
+        .catch(() => undefined);
+    }
 
     return {
       chatRate: Number(updated.chat_rate ?? 0),
