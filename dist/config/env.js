@@ -74,6 +74,13 @@ const envSchema = zod_1.z.object({
     RAZORPAY_KEY_ID: zod_1.z.string().optional().default(''),
     RAZORPAY_KEY_SECRET: zod_1.z.string().optional().default(''),
     RAZORPAY_WEBHOOK_SECRET: zod_1.z.string().optional().default(''),
+    AGORA_APP_ID: zod_1.z.string().optional().default(''),
+    AGORA_APP_CERTIFICATE: zod_1.z.string().optional().default(''),
+    AGORA_TOKEN_TTL_SECONDS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 3600))
+        .default('3600'),
     LOG_LEVEL: zod_1.z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 const parsedEnv = envSchema.safeParse(process.env);

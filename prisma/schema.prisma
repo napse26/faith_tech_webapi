@@ -127,10 +127,20 @@ model astrologer_kyc {
   approved_by         BigInt?
   approved_on         DateTime?   @db.Timestamptz(6)
   created_on          DateTime?   @default(now()) @db.Timestamptz(6)
-  payout_method       String?     @default("BANK_TRANSFER") @db.VarChar(30)
-  upi_id              String?     @db.VarChar(100)
-  users               users?      @relation(fields: [approved_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
-  astrologers         astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+  payout_method           String?     @default("BANK_TRANSFER") @db.VarChar(30)
+  upi_id                  String?     @db.VarChar(100)
+  pan_verification_status String?     @default("PENDING") @db.VarChar(20)
+  pan_rejection_reason    String?
+  aadhaar_masked          String?     @db.VarChar(20)
+  digilocker_verified     Boolean?    @default(false)
+  digilocker_ref_id       String?     @db.VarChar(100)
+  digilocker_verified_at  DateTime?   @db.Timestamptz(6)
+  penny_drop_status       String?     @default("PENDING") @db.VarChar(20)
+  penny_drop_ref_id       String?     @db.VarChar(100)
+  penny_drop_verified_at  DateTime?   @db.Timestamptz(6)
+  updated_on              DateTime?   @default(now()) @db.Timestamptz(6)
+  users                   users?      @relation(fields: [approved_by], references: [user_id], onDelete: NoAction, onUpdate: NoAction)
+  astrologers             astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
 }
 
 model astrologer_languages {
@@ -271,7 +281,32 @@ model astrologers {
   response_time_minutes                Int?
   waiting_list_count                   Int?
   profile_badges                       Json?
+  application_token                    String?                              @unique @db.VarChar(20)
+  draft_step                           Int?                                 @default(1)
+  terms_accepted_at                    DateTime?                            @db.Timestamptz(6)
+  dpdp_consent_version                 String?                              @db.VarChar(20)
+  date_of_birth                        DateTime?                            @db.Date
+  learning_source                      String?                              @db.VarChar(100)
+  institute_or_guru_name               String?                              @db.VarChar(200)
+  daily_hours_available                Int?                                 @default(6)
+  has_full_time_job                    Boolean?                             @default(false)
+  active_on_another_app                Boolean?                             @default(false)
+  instagram_url                        String?                              @db.VarChar(500)
+  youtube_url                          String?                              @db.VarChar(500)
+  reapply_eligible_after               DateTime?                            @db.Date
+  top_specialties                      String[]                             @default([])
+  rate_tier_label                      String?                              @default("Tier 1") @db.VarChar(30)
+  chat_consultations_enabled           Boolean?                             @default(true)
+  audio_consultations_enabled          Boolean?                             @default(true)
+  video_consultations_enabled          Boolean?                             @default(true)
+  preferred_shift                      String?                              @default("EVENING") @db.VarChar(20)
+  action_required_fields               String[]                             @default([])
+  action_required_title                String?                              @db.VarChar(150)
+  live_welcome_acknowledged            Boolean?                             @default(false)
   appointments                         appointments[]
+  astrologer_interviews                astrologer_interviews[]
+  astrologer_withdrawals               astrologer_withdrawals[]
+  partner_notifications                partner_notifications[]
   astrologer_availability              astrologer_availability[]
   astrologer_availability_exceptions   astrologer_availability_exceptions[]
   astrologer_documents                 astrologer_documents[]
@@ -1830,4 +1865,62 @@ model refund_audit_logs {
 
   @@index([refund_request_id], map: "idx_ral_refund_id")
   @@index([created_at(sort: Desc)], map: "idx_ral_created_at")
+}
+
+model astrologer_interviews {
+  interview_id        String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id       BigInt
+  status              String      @default("SCHEDULED") @db.VarChar(30)
+  scheduled_at        DateTime    @db.Timestamptz(6)
+  meeting_url         String?     @db.VarChar(500)
+  official_caller_nos String[]    @default([])
+  shortlisted_at      DateTime?   @db.Timestamptz(6)
+  reschedule_reason   String?
+  preferred_slot_note String?     @db.VarChar(200)
+  interviewer_user_id BigInt?
+  interviewer_notes   String?
+  completed_at        DateTime?   @db.Timestamptz(6)
+  created_at          DateTime    @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime    @default(now()) @db.Timestamptz(6)
+  astrologers         astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([astrologer_id, created_at(sort: Desc)], map: "idx_astro_interviews_astro")
+}
+
+model astrologer_withdrawals {
+  withdrawal_id     String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id     BigInt
+  idempotency_key   String      @unique @db.VarChar(100)
+  gross_amount      Decimal     @db.Decimal(18, 2)
+  tds_percentage    Decimal     @default(10.00) @db.Decimal(5, 2)
+  tds_amount        Decimal     @db.Decimal(18, 2)
+  net_payout_amount Decimal     @db.Decimal(18, 2)
+  currency          String      @default("INR") @db.VarChar(10)
+  payout_method     String      @default("BANK_TRANSFER") @db.VarChar(30)
+  bank_snapshot     Json
+  status            String      @default("REQUESTED") @db.VarChar(30)
+  utr_reference     String?     @db.VarChar(100)
+  failure_reason    String?
+  requested_at      DateTime    @default(now()) @db.Timestamptz(6)
+  processed_by      BigInt?
+  processed_at      DateTime?   @db.Timestamptz(6)
+  astrologers       astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([astrologer_id, requested_at(sort: Desc)], map: "idx_astro_withdrawals_astro")
+  @@index([status], map: "idx_astro_withdrawals_status")
+}
+
+model partner_notifications {
+  notification_id String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  astrologer_id   BigInt
+  category        String      @db.VarChar(30)
+  title           String      @db.VarChar(200)
+  body            String
+  deep_link       String?     @db.VarChar(255)
+  metadata        Json?
+  is_read         Boolean     @default(false)
+  created_at      DateTime    @default(now()) @db.Timestamptz(6)
+  astrologers     astrologers @relation(fields: [astrologer_id], references: [astrologer_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([astrologer_id, is_read, created_at(sort: Desc)], map: "idx_partner_notif_astro")
 }

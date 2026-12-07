@@ -45,6 +45,8 @@ const customer_pricing_routes_1 = require("./modules/astrologer-pricing/routes/c
 const refund_routes_1 = require("./modules/refunds/routes/refund.routes");
 const booking_cancel_routes_1 = require("./modules/refunds/routes/booking-cancel.routes");
 const admin_refund_routes_1 = require("./modules/refunds/routes/admin-refund.routes");
+const partner_routes_1 = require("./modules/partner/partner.routes");
+const calls_routes_1 = require("./modules/calls/calls.routes");
 const env_1 = require("./config/env");
 const redis_1 = require("./config/redis");
 // Ensure BigInt values serialize cleanly to JSON
@@ -174,6 +176,9 @@ function createApp() {
     app.use('/api/v1/admin', admin_wallet_routes_1.adminWalletRoutes);
     app.use('/api/v1/chat', chat_routes_1.chatRoutes);
     app.use('/api/v1/astrologer/chat', astrologer_chat_routes_1.astrologerChatRoutes);
+    app.use('/api/v1/masters', partner_routes_1.mastersRoutes);
+    app.use('/api/v1/partner', partner_routes_1.partnerRoutes);
+    app.use('/api/v1/calls', calls_routes_1.callSignalingRoutes);
     // Catch-all 404 handler
     app.use((req, res) => {
         res.status(404).json((0, api_response_1.createErrorResponse)(`Endpoint ${req.method} ${req.originalUrl} not found`, [{ code: 'ROUTE_NOT_FOUND', message: 'The requested route does not exist' }], req.traceId));

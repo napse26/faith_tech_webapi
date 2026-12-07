@@ -75,6 +75,14 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
 
+  AGORA_APP_ID: z.string().optional().default(''),
+  AGORA_APP_CERTIFICATE: z.string().optional().default(''),
+  AGORA_TOKEN_TTL_SECONDS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 3600))
+    .default('3600'),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 

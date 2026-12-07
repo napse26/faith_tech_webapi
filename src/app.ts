@@ -39,6 +39,8 @@ import { customerPricingRoutes } from './modules/astrologer-pricing/routes/custo
 import { refundRoutes } from './modules/refunds/routes/refund.routes';
 import { bookingCancelRoutes } from './modules/refunds/routes/booking-cancel.routes';
 import { adminRefundRoutes } from './modules/refunds/routes/admin-refund.routes';
+import { mastersRoutes, partnerRoutes } from './modules/partner/partner.routes';
+import { callSignalingRoutes } from './modules/calls/calls.routes';
 import { env } from './config/env';
 import { isRedisAvailable } from './config/redis';
 
@@ -211,6 +213,9 @@ export function createApp(): Express {
   app.use('/api/v1/admin', adminWalletRoutes);
   app.use('/api/v1/chat', chatRoutes);
   app.use('/api/v1/astrologer/chat', astrologerChatRoutes);
+  app.use('/api/v1/masters', mastersRoutes);
+  app.use('/api/v1/partner', partnerRoutes);
+  app.use('/api/v1/calls', callSignalingRoutes);
 
   // Catch-all 404 handler
   app.use((req: Request, res: Response) => {
