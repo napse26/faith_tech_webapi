@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { adminPoojaController } from './admin-pooja.controller';
-import { authenticate, requireRole } from '../../common/middleware/auth.middleware';
+import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   adminAssignPriestSchema,
@@ -12,7 +12,7 @@ import {
 const router = Router();
 
 // Protect all admin booking endpoints
-router.use(authenticate, requireRole('ADMIN', 'SUPER_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'));
 
 // Bookings management
 router.get('/', adminPoojaController.listBookings);

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { reviewController } from './review.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   submitReviewSchema,
@@ -13,7 +13,7 @@ const router = Router();
 // Submit review (Customer authenticated)
 router.post(
   '/customer/reviews',
-  authenticate,
+  authenticateCustomer,
   validate({ body: submitReviewSchema }),
   reviewController.submitReview
 );

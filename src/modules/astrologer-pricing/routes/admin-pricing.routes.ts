@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticate } from '../../../common/middleware/auth.middleware';
+import { authenticateAdmin } from '../../../common/middleware/auth.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { requirePricingChecker } from '../middleware/maker-checker.middleware';
 import { adminPricingController } from '../controllers/admin-pricing.controller';
@@ -12,7 +12,7 @@ import {
 
 const router = Router();
 
-router.use(authenticate, requirePricingChecker);
+router.use(authenticateAdmin, requirePricingChecker);
 
 router.get('/overview', adminPricingController.getOverview);
 router.get(

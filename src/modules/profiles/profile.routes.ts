@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { profileController } from './profile.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   updateProfileSchema,
@@ -12,7 +12,7 @@ import {
 const router = Router();
 
 // All profile endpoints require authentication
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 router.get('/me', profileController.getProfile);
 router.put('/me', validate({ body: updateProfileSchema }), profileController.updateProfile);

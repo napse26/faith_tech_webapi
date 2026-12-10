@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { userController } from './user.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   initiateMobileChangeSchema,
@@ -12,7 +12,7 @@ import { otpInitiateLimiter, otpVerifyLimiter } from '../../common/middleware/ra
 const router = Router();
 
 // All user lifecycle endpoints require authentication
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // Mobile Change
 router.post(

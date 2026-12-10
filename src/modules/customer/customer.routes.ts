@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { customerController } from './customer.controller';
 import { customerFamilyController } from './customer-family.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   addFamilyMemberSchema,
@@ -32,7 +32,7 @@ import { otpInitiateLimiter, otpVerifyLimiter } from '../../common/middleware/ra
 const router = Router();
 
 // Apply authentication to all /customers/me/* endpoints
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // =========================================================================
 // 3. CORE CUSTOMER PROFILE

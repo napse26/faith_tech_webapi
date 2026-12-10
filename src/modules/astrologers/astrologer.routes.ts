@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { astrologerController } from './astrologer.controller';
 import { reviewController } from '../reviews/review.controller';
 import { getAstrologerReviewsQuerySchema } from '../reviews/review.schemas';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticate, authenticateAstrologer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   applyAstrologerSchema,
@@ -37,17 +37,31 @@ router.get('/:astrologer_id/reviews', validate({ query: getAstrologerReviewsQuer
 router.get('/:astrologerId(\\d+)', astrologerController.getPublicProfile);
 
 // =========================================================================
-// 2. AUTHENTICATED ASTROLOGER ONBOARDING & PROFILE (Self)
+// 2. AUTHENTICATED ASTROLOGER ONBOARDING (Pre-Approval Applicant Self)
 // =========================================================================
-router.use(authenticate);
+router.post('/apply', authenticate, validate({ body: applyAstrologerSchema }), astrologerController.apply);
+router.get('/application', authenticate, astrologerController.getApplication);
+router.patch('/application', authenticate, validate({ body: updateAstrologerProfileSchema }), astrologerController.updateDraft);
+router.post('/application/submit', authenticate, astrologerController.submitApplication);
+router.post('/application/resubmit', authenticate, astrologerController.resubmitApplication);
+router.get('/application/status', authenticate, astrologerController.getApplicationStatus);
+router.get('/expertise', authenticate, astrologerController.getExpertise);
+router.put('/expertise', authenticate, validate({ body: updateExpertiseSchema }), astrologerController.updateExpertise);
+router.get('/qualifications', authenticate, astrologerController.getQualifications);
+router.post('/qualifications', authenticate, validate({ body: addQualificationSchema }), astrologerController.addQualification);
+router.put('/qualifications/:qualificationId', authenticate, validate({ body: updateQualificationSchema }), astrologerController.updateQualification);
+router.delete('/qualifications/:qualificationId', authenticate, astrologerController.deleteQualification);
+router.get('/documents', authenticate, astrologerController.getDocuments);
+router.post('/documents', authenticate, validate({ body: uploadDocumentSchema }), astrologerController.uploadDocument);
+router.get('/documents/:documentId', authenticate, astrologerController.getDocument);
+router.delete('/documents/:documentId', authenticate, astrologerController.deleteDocument);
+router.get('/payout', authenticate, astrologerController.getPayoutDetails);
+router.put('/payout', authenticate, validate({ body: updatePayoutDetailsSchema }), astrologerController.updatePayoutDetails);
 
-// Application Lifecycle
-router.post('/apply', validate({ body: applyAstrologerSchema }), astrologerController.apply);
-router.get('/application', astrologerController.getApplication);
-router.patch('/application', validate({ body: updateAstrologerProfileSchema }), astrologerController.updateDraft);
-router.post('/application/submit', astrologerController.submitApplication);
-router.post('/application/resubmit', astrologerController.resubmitApplication);
-router.get('/application/status', astrologerController.getApplicationStatus);
+// =========================================================================
+// 3. APPROVED ASTROLOGER APP ROUTES (Requires Astrologer Login API Token)
+// =========================================================================
+router.use(authenticateAstrologer);
 
 // Profile
 router.get('/profile', astrologerController.getProfile);
@@ -61,31 +75,13 @@ router.post('/gallery', validate({ body: uploadGalleryImageSchema }), astrologer
 router.post('/gallery/upload', validate({ body: uploadGalleryImageSchema }), astrologerController.uploadGalleryImage);
 router.delete('/gallery/:imageId', astrologerController.deleteGalleryImage);
 
-// Expertise & Services & Pricing
-router.get('/expertise', astrologerController.getExpertise);
-router.put('/expertise', validate({ body: updateExpertiseSchema }), astrologerController.updateExpertise);
+// Services & Pricing
 router.get('/services', astrologerController.getServices);
 router.post('/services', validate({ body: createAstrologerServiceSchema }), astrologerController.createService);
 router.put('/services/:serviceId', validate({ body: updateAstrologerServiceSchema }), astrologerController.updateService);
 router.delete('/services/:serviceId', astrologerController.deleteService);
 router.get('/pricing', astrologerController.getPricing);
 router.patch('/pricing', validate({ body: updateAstrologerPricingSchema }), astrologerController.updatePricing);
-
-// Qualifications
-router.get('/qualifications', astrologerController.getQualifications);
-router.post('/qualifications', validate({ body: addQualificationSchema }), astrologerController.addQualification);
-router.put('/qualifications/:qualificationId', validate({ body: updateQualificationSchema }), astrologerController.updateQualification);
-router.delete('/qualifications/:qualificationId', astrologerController.deleteQualification);
-
-// Documents
-router.get('/documents', astrologerController.getDocuments);
-router.post('/documents', validate({ body: uploadDocumentSchema }), astrologerController.uploadDocument);
-router.get('/documents/:documentId', astrologerController.getDocument);
-router.delete('/documents/:documentId', astrologerController.deleteDocument);
-
-// Payout / Bank Details
-router.get('/payout', astrologerController.getPayoutDetails);
-router.put('/payout', validate({ body: updatePayoutDetailsSchema }), astrologerController.updatePayoutDetails);
 
 // Availability & Schedule
 router.get('/availability', astrologerController.getAvailability);

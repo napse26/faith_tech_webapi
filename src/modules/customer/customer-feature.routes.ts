@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { customerFamilyController } from './customer-family.controller';
 import { reviewController } from '../reviews/review.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   addFamilyMemberSchema,
@@ -13,7 +13,7 @@ import { submitReviewSchema } from '../reviews/review.schemas';
 const router = Router();
 
 // Apply JWT authentication
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // =========================================================================
 // FAMILY MEMBERS API

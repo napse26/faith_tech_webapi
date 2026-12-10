@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authController } from './auth.controller';
 import { validate } from '../../common/middleware/validate';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import {
   initiateAuthSchema,
   verifyAuthOtpSchema,
@@ -71,42 +71,42 @@ router.post(
 // 7.5 Logout current device session
 router.post(
   '/logout',
-  authenticate,
+  authenticateCustomer,
   authController.logout
 );
 
 // 7.6 Logout all devices
 router.post(
   '/logout-all',
-  authenticate,
+  authenticateCustomer,
   authController.logoutAll
 );
 
 // 7.7 Current User Profile
 router.get(
   '/me',
-  authenticate,
+  authenticateCustomer,
   authController.getMe
 );
 
 // 7.8 Active Sessions
 router.get(
   '/sessions',
-  authenticate,
+  authenticateCustomer,
   authController.getSessions
 );
 
 // 7.9 Revoke Selected Session
 router.delete(
   '/sessions/:sessionId',
-  authenticate,
+  authenticateCustomer,
   authController.revokeSession
 );
 
 // 7.10 Mobile Number Change
 router.post(
   '/change-mobile/send-otp',
-  authenticate,
+  authenticateCustomer,
   otpInitiateLimiter,
   validate({ body: changeMobileSendOtpSchema }),
   authController.changeMobileSendOtp
@@ -114,7 +114,7 @@ router.post(
 
 router.post(
   '/change-mobile/verify-otp',
-  authenticate,
+  authenticateCustomer,
   otpVerifyLimiter,
   validate({ body: changeMobileVerifyOtpSchema }),
   authController.changeMobileVerifyOtp

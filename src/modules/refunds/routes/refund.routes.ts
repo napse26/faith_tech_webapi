@@ -1,10 +1,10 @@
 import { Router } from 'express';
-import { authenticate } from '../../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../../common/middleware/auth.middleware';
 import { refundController } from '../controllers/refund.controller';
 
 const router = Router();
 
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 router.get('/eligibility/:bookingId', refundController.getEligibility);
 

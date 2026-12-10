@@ -146,7 +146,14 @@ export class AuthService {
           throw new ForbiddenError('Account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED');
         }
 
-        primaryRole = existingRoles[0];
+        if (!existingRoles.includes('CUSTOMER')) {
+          throw new ForbiddenError(
+            'This account is not registered for the Customer app. Please use the Astrologer or Admin login API.',
+            'CUSTOMER_ROLE_REQUIRED'
+          );
+        }
+
+        primaryRole = 'CUSTOMER';
 
         await auditService.log(
           {
@@ -161,7 +168,7 @@ export class AuthService {
         );
       }
 
-      // Create authenticated device session & token pair
+      // Create authenticated device session & customer-scoped token pair
       const tokens = await sessionService.issueTokenPair(
         {
           userId: user.user_id,
@@ -169,7 +176,8 @@ export class AuthService {
           deviceType: deviceInfo.platform,
           deviceName: deviceInfo.deviceName,
           ipAddress: deviceInfo.ipAddress,
-          userAgent: deviceInfo.userAgent
+          userAgent: deviceInfo.userAgent,
+          tokenType: 'CUSTOMER_ACCESS'
         },
         tx
       );
@@ -219,7 +227,39 @@ export class AuthService {
     ipAddress?: string,
     userAgent?: string
   ): Promise<TokenPair> {
-    return sessionService.rotateRefreshToken(refreshToken, ipAddress, userAgent);
+    return sessionService.rotateRefreshToken(
+      refreshToken,
+      ipAddress,
+      userAgent,
+      'CUSTOMER_ACCESS',
+      async (userId) => {
+        const user = await prisma.users.findUnique({
+          where: { user_id: userId },
+          select: {
+            status: true,
+            is_active: true,
+            user_roles: { include: { roles: true } }
+          }
+        });
+        if (!user) {
+          throw new ForbiddenError('User account not found', 'USER_NOT_FOUND');
+        }
+        const status = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+        if (status === 'BLOCKED') {
+          throw new ForbiddenError('Account has been blocked', 'ACCOUNT_BLOCKED');
+        }
+        if (status === 'SUSPENDED') {
+          throw new ForbiddenError('Account has been suspended', 'ACCOUNT_SUSPENDED');
+        }
+        const roles = user.user_roles.map((ur) => ur.roles?.role_name).filter(Boolean) as string[];
+        if (!roles.includes('CUSTOMER')) {
+          throw new ForbiddenError(
+            'This refresh token does not belong to a Customer account.',
+            'CUSTOMER_ROLE_REQUIRED'
+          );
+        }
+      }
+    );
   }
 
   /**

@@ -1,7 +1,11 @@
 import { randomUUID } from 'crypto';
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import {
+  authenticate,
+  authenticateAstrologer,
+  authenticateCustomer,
+} from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { BadRequestError, NotFoundError } from '../../common/errors/app-error';
 import { createSuccessResponse } from '../../common/types/api-response';
@@ -40,13 +44,13 @@ const sharedRtcTokenSchema = z.object({
 });
 
 const router = Router();
-router.use(authenticate);
 
 /**
  * Shared Agora RTC Token endpoint usable by BOTH dharma-darshan-rn & astro-partner-rn.
  */
 router.post(
   '/rtc-token',
+  authenticate,
   validate({ body: sharedRtcTokenSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -71,6 +75,7 @@ router.post(
  */
 router.post(
   '/requests',
+  authenticateCustomer,
   validate({ body: createCallRequestSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -207,6 +212,7 @@ router.post(
  */
 router.post(
   '/:sessionId/accept',
+  authenticateAstrologer,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sessionId = String(req.params.sessionId);
@@ -277,6 +283,7 @@ router.post(
  */
 router.post(
   '/:sessionId/reject',
+  authenticateAstrologer,
   validate({ body: callReasonSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -315,6 +322,7 @@ router.post(
  */
 router.post(
   '/:sessionId/end',
+  authenticate,
   validate({ body: callReasonSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {

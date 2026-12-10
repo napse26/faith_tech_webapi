@@ -1,13 +1,13 @@
 import { Router } from 'express';
 import { birthDetailsController } from './birth-details.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { upsertBirthDetailsSchema } from './birth-details.schemas';
 
 const router = Router();
 
 // All birth details endpoints require authentication
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 router.get('/me/birth-details', birthDetailsController.getBirthDetails);
 router.put(

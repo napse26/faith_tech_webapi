@@ -6925,7 +6925,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -7175,7 +7175,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -7338,7 +7338,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -7498,7 +7498,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -7754,7 +7754,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -7828,7 +7828,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -7904,7 +7904,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -7978,7 +7978,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -8147,7 +8147,7 @@
         ],
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10650,7 +10650,7 @@
         "description": "Validates astrologer JWT & approval status, registers device session, sets availability enabled, records heartbeat, recalculates presence, and broadcasts live update.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10695,7 +10695,7 @@
         "description": "Disconnects current device session. Does NOT force OFFLINE if another valid device remains connected unless allDevices=true.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10734,7 +10734,7 @@
         "description": "Verifies device session belongs to authenticated astrologer, refreshes Redis TTL (45s), and throttles PostgreSQL persistence.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10778,7 +10778,7 @@
         "description": "Enables (ONLINE) or disables (AWAY) consultation availability without overriding an active consultation.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10820,7 +10820,7 @@
         "description": "Marks astrologer ON_BREAK with optional automatic expiration duration. Cannot interrupt an active consultation.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10868,7 +10868,7 @@
         "description": "Ends active break and recalculates effective status (returns ONLINE only if connected, available, and not busy).",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -10903,7 +10903,7 @@
         "description": "Returns effective status, connection state, availability preference, break state, last heartbeat, active consultation info, and connected device count.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -11109,7 +11109,7 @@
         "summary": "List All Live Astrologer Presences (Admin)",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11172,7 +11172,7 @@
         "description": "Returns counts per status, active consultation count, connected devices, daily online duration, and Redis connectivity state.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -11190,7 +11190,7 @@
         "summary": "Presence Audit History (Admin)",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11251,7 +11251,7 @@
         "description": "Overrides astrologer availability with mandatory reason and audit trail. Never makes an astrologer bookable during an active consultation.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11311,7 +11311,7 @@
         "description": "Returns the astrologer's approved service-wise base/offer pricing plus any pending request metadata.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -11330,7 +11330,7 @@
         "description": "Submits a proposed offer price for a service for Admin Checker approval. Does NOT activate pricing immediately.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -11390,7 +11390,7 @@
         "description": "Submits a revised offer price proposal for a service. Supersedes any earlier PENDING request for that service.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11452,7 +11452,7 @@
         "summary": "List My Pricing Requests",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11510,7 +11510,7 @@
         "summary": "Get Pricing Request Details",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11542,7 +11542,7 @@
         "summary": "Cancel Pending Pricing Request",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11590,7 +11590,7 @@
         "summary": "List Astrologer Pricing Requests",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11683,7 +11683,7 @@
         "summary": "Get Pricing Request Details & History",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11713,7 +11713,7 @@
         "description": "Approves and activates a PENDING offer price inside a row-locked PostgreSQL transaction. Enforces checker != maker and broadcasts customer:pricing:updated.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11774,7 +11774,7 @@
         "summary": "Reject Pricing Request",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11822,7 +11822,7 @@
         "summary": "Pricing Approval Audit History",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -11902,7 +11902,7 @@
         "summary": "Admin Pricing Overview & Service Statistics",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -11947,7 +11947,7 @@
         "summary": "Get Active Refund Configuration",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -11963,7 +11963,7 @@
         "summary": "Update Refund Configuration (Audited)",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "requestBody": {
@@ -12063,7 +12063,7 @@
         "summary": "Get Refund Configuration Change History",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12099,7 +12099,7 @@
         "summary": "Calculate Refund Eligibility & Eligible Methods",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12132,7 +12132,7 @@
         "description": "Locks booking transactionally, calculates eligible refund server-side, validates configured limits, prevents duplicates, credits wallet or submits bank gateway refund, and notifies customer.",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12198,7 +12198,7 @@
         "summary": "List All Booking Refunds",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12275,7 +12275,7 @@
         "summary": "Admin Refund Summary & Totals",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "responses": {
@@ -12293,7 +12293,7 @@
         "summary": "Get Refund Details, Booking & Audit Trail",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12322,7 +12322,7 @@
         "summary": "Approve Manual-Review Refund",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12367,7 +12367,7 @@
         "summary": "Reject Refund Request",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12415,7 +12415,7 @@
         "summary": "Retry Failed Bank Refund (or Authorize Wallet Fallback)",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12464,7 +12464,7 @@
         "summary": "Settle Remaining Refund Entitlement (Partial / Split / Manual Payout)",
         "security": [
           {
-            "bearerAuth": []
+            "BearerAuth": []
           }
         ],
         "parameters": [
@@ -12713,6 +12713,183 @@
           }
         }
       }
+    },
+    "/api/v1/admin/auth/login": {
+      "post": {
+        "tags": [
+          "Admin Authentication"
+        ],
+        "summary": "Admin Panel Login (Username + Password)",
+        "description": "Authenticates an Admin Web Panel user using username (accepts admin email or employee_code) and password, returning an ADMIN_ACCESS JWT and refresh token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "Admin username (email or employee_code)",
+                    "example": "admin.rajat@dharma.com"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "example": "Admin@1234"
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "example": "admin-web-browser-1"
+                  },
+                  "deviceType": {
+                    "type": "string",
+                    "default": "WEB",
+                    "example": "WEB"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin login successful with ADMIN_ACCESS JWT, refreshToken, and admin profile"
+          },
+          "401": {
+            "description": "INVALID_CREDENTIALS"
+          },
+          "403": {
+            "description": "ADMIN_ROLE_REQUIRED, ACCOUNT_SUSPENDED, or ACCOUNT_BLOCKED"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/auth/refresh-token": {
+      "post": {
+        "tags": [
+          "Admin Authentication"
+        ],
+        "summary": "Refresh Admin Panel Tokens",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "refreshToken"
+                ],
+                "properties": {
+                  "refreshToken": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin tokens refreshed successfully"
+          },
+          "401": {
+            "description": "INVALID_REFRESH_TOKEN"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/auth/logout": {
+      "post": {
+        "tags": [
+          "Admin Authentication"
+        ],
+        "summary": "Logout Admin Panel Session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin logged out successfully"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or INVALID_ACCESS_TOKEN"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/auth/me": {
+      "get": {
+        "tags": [
+          "Admin Authentication"
+        ],
+        "summary": "Get Logged-in Admin Profile",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin profile retrieved successfully"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or INVALID_ACCESS_TOKEN"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/auth/change-password": {
+      "post": {
+        "tags": [
+          "Admin Authentication"
+        ],
+        "summary": "Change Admin Password",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "currentPassword",
+                  "newPassword"
+                ],
+                "properties": {
+                  "currentPassword": {
+                    "type": "string",
+                    "format": "password"
+                  },
+                  "newPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "minLength": 8
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin password changed successfully"
+          },
+          "401": {
+            "description": "INVALID_CREDENTIALS or INVALID_ACCESS_TOKEN"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -12807,6 +12984,10 @@
     {
       "name": "Astrologer Authentication",
       "description": "Dedicated OTP-based authentication for admin-approved astrologers (strictly isolated from customer authentication)."
+    },
+    {
+      "name": "Admin Authentication",
+      "description": "Username/Email + Password authentication for the Web Admin Panel. Issues ADMIN_ACCESS JWTs required by all /api/v1/admin/* endpoints."
     }
   ]
 }

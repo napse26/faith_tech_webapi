@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { poojaController } from './pooja.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   generateQuoteSchema,
@@ -15,7 +15,7 @@ import {
 const router = Router();
 
 // Devotee Authentication required for all quotes and bookings
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // =========================================================================
 // 1. CHECKOUT CONTEXT & FAMILY PROFILES

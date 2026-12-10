@@ -13,6 +13,7 @@ import openapiSpec from './docs/openapi.json';
 // Route imports
 import { authRoutes } from './modules/auth/auth.routes';
 import { astrologerAuthRoutes } from './modules/astrologer-auth/astrologer-auth.routes';
+import { adminAuthRoutes } from './modules/admin-auth/admin-auth.routes';
 import { profileRoutes } from './modules/profiles/profile.routes';
 import { birthDetailsRoutes } from './modules/birth-details/birth-details.routes';
 import { userRoutes } from './modules/users/user.routes';
@@ -187,6 +188,7 @@ export function createApp(): Express {
   // Mount versioned module routes
   app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1/astrologer/auth', astrologerAuthRoutes);
+  app.use('/api/v1/admin/auth', adminAuthRoutes);
   app.use('/api/v1/customer', customerV1Router);
   app.use('/api/v1/customers', customerV1Router);
   app.use('/api/v1/customers/me', customerRoutes);

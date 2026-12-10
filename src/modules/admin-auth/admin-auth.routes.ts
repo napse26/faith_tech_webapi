@@ -1,0 +1,50 @@
+import { Router } from 'express';
+import { validate } from '../../common/middleware/validate';
+import { createRateLimiter } from '../../common/middleware/rate-limiter';
+import { authenticateAdmin } from '../../common/middleware/auth.middleware';
+import { adminAuthController } from './admin-auth.controller';
+import {
+  adminChangePasswordSchema,
+  adminLoginSchema,
+  adminRefreshTokenSchema,
+} from './admin-auth.schemas';
+
+const router = Router();
+
+const adminLoginLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 10,
+  keyGenerator: (req) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const id = (req.body?.username || '').toLowerCase();
+    return `admin-login:${ip}:${id}`;
+  },
+  message: 'Too many admin login attempts. Please wait before trying again.',
+});
+
+// Username/Email + Password login (Web Admin Panel)
+router.post(
+  '/login',
+  adminLoginLimiter,
+  validate({ body: adminLoginSchema }),
+  adminAuthController.login
+);
+
+router.post(
+  '/refresh-token',
+  validate({ body: adminRefreshTokenSchema }),
+  adminAuthController.refreshToken
+);
+
+router.post('/logout', authenticateAdmin, adminAuthController.logout);
+
+router.get('/me', authenticateAdmin, adminAuthController.getMe);
+
+router.post(
+  '/change-password',
+  authenticateAdmin,
+  validate({ body: adminChangePasswordSchema }),
+  adminAuthController.changePassword
+);
+
+export const adminAuthRoutes = router;

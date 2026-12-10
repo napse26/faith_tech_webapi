@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { chatController } from './chat.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   createChatRequestSchema,
@@ -11,7 +11,7 @@ import {
 
 const router = Router();
 
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // 1. Request chat with an astrologer
 router.post('/requests', validate({ body: createChatRequestSchema }), chatController.requestChat);

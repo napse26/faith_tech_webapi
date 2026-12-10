@@ -3,6 +3,24 @@ import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
 import { assertAstrologerEligible } from '../../modules/astrologer-auth/astrologer-eligibility';
+import { authenticateAstrologer } from '../../modules/astrologer-auth/astrologer-auth.middleware';
+
+export { authenticateAstrologer };
+
+export const ADMIN_PANEL_ROLES = new Set([
+  'ADMIN',
+  'SUPER_ADMIN',
+  'FINANCE_ADMIN',
+  'SUPPORT_EXECUTIVE',
+  'CONTENT_MODERATOR',
+  'OPERATIONS_MANAGER',
+  'MARKETING_ADMIN',
+  'AUDITOR',
+  'PRIEST_COORDINATOR',
+  'QUALITY_ANALYST',
+  'PARTNER_MANAGER',
+  'FINANCE_VIEWER'
+]);
 
 export interface AuthenticatedUser {
   id: string;
@@ -12,6 +30,7 @@ export interface AuthenticatedUser {
   role: string;
   roles: string[];
   status: string;
+  tokenType?: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' | 'ASTROLOGER_ACCESS';
 }
 
 declare global {
@@ -106,7 +125,8 @@ export async function authenticate(
         mobileNumber: astroUser.mobile_no,
         role: astroRoles.includes('ASTROLOGER') ? 'ASTROLOGER' : astroRoles[0],
         roles: astroRoles,
-        status: astroUser.status || 'ACTIVE'
+        status: astroUser.status || 'ACTIVE',
+        tokenType: 'ASTROLOGER_ACCESS'
       };
 
       next();
@@ -182,10 +202,112 @@ export async function authenticate(
       mobileNumber: user.mobile_no,
       role: userRoles[0],
       roles: userRoles,
-      status: accountStatus
+      status: accountStatus,
+      tokenType: payload.typ === 'ADMIN_ACCESS' ? 'ADMIN_ACCESS' : 'CUSTOMER_ACCESS'
     };
 
     next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Strict Customer App authentication middleware.
+ * Accepts ONLY tokens issued by Customer Login API (/api/v1/auth/*) with CUSTOMER role.
+ * Rejects Astrologer tokens (ASTROLOGER_ACCESS) and Admin tokens (ADMIN_ACCESS).
+ */
+export async function authenticateCustomer(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    next(new UnauthorizedError('Missing or malformed Authorization header', 'UNAUTHORIZED'));
+    return;
+  }
+
+  const token = authHeader.substring(7).trim();
+  try {
+    const payload = sessionService.verifyAccessToken(token);
+    if (payload.typ && payload.typ !== 'CUSTOMER_ACCESS') {
+      next(
+        new UnauthorizedError(
+          'Customer access token required. Please authenticate via Customer Login API (/api/v1/auth).',
+          'INVALID_ACCESS_TOKEN'
+        )
+      );
+      return;
+    }
+
+    await authenticate(req, res, (err?: any) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      if (!req.user || !req.user.roles.includes('CUSTOMER')) {
+        next(
+          new ForbiddenError(
+            'Access denied. Customer role required.',
+            'CUSTOMER_ROLE_REQUIRED'
+          )
+        );
+        return;
+      }
+      next();
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Strict Admin Panel authentication middleware.
+ * Accepts ONLY tokens issued by Admin Login API (/api/v1/admin/auth/*) with an active Admin role.
+ * Rejects Customer tokens (CUSTOMER_ACCESS) and Astrologer tokens (ASTROLOGER_ACCESS).
+ */
+export async function authenticateAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    next(new UnauthorizedError('Missing or malformed Authorization header', 'UNAUTHORIZED'));
+    return;
+  }
+
+  const token = authHeader.substring(7).trim();
+  try {
+    const payload = sessionService.verifyAccessToken(token);
+    if (payload.typ !== 'ADMIN_ACCESS') {
+      next(
+        new UnauthorizedError(
+          'Admin access token required. Please authenticate via Admin Login API (/api/v1/admin/auth).',
+          'INVALID_ACCESS_TOKEN'
+        )
+      );
+      return;
+    }
+
+    await authenticate(req, res, (err?: any) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      const hasAdminRole = req.user?.roles.some((r) => ADMIN_PANEL_ROLES.has(r));
+      if (!req.user || !hasAdminRole) {
+        next(
+          new ForbiddenError(
+            'Access denied. Admin panel role required.',
+            'ADMIN_ROLE_REQUIRED'
+          )
+        );
+        return;
+      }
+      next();
+    });
   } catch (error) {
     next(error);
   }

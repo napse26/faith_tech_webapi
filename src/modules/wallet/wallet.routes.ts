@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { walletController } from './wallet.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   walletTransactionQuerySchema,
@@ -18,7 +18,7 @@ router.get('/limits', walletController.getLimits);
 router.get('/recharge-plans', walletController.getRechargePlans);
 
 // Authenticated customer routes
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 // 1. Balances & Overview
 router.get('/', walletController.getOverview);

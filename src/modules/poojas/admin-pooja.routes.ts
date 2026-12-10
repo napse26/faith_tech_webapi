@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { adminPoojaController } from './admin-pooja.controller';
-import { authenticate, requireRole } from '../../common/middleware/auth.middleware';
+import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   createPoojaSchema,
@@ -19,7 +19,7 @@ import {
 const router = Router();
 
 // Protect all admin endpoints with ADMIN or SUPER_ADMIN role
-router.use(authenticate, requireRole('ADMIN', 'SUPER_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'));
 
 // Catalog Management
 router.get('/', adminPoojaController.listPoojas);

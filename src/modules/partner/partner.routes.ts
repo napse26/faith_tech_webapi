@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticate, authenticateAstrologer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { partnerController } from './partner.controller';
 import {
@@ -52,7 +52,8 @@ partnerRouter.put(
 partnerRouter.post('/application/final-submit', partnerController.submitFinalVerification);
 partnerRouter.post('/acknowledge-live', partnerController.acknowledgeLive);
 
-// Live Partner Dashboard, Earnings, Withdrawals, Kundli, Notifications & Support
+// Live Partner Dashboard, Earnings, Withdrawals, Kundli, Notifications & Support (Approved Astrologer Token Required)
+partnerRouter.use(authenticateAstrologer);
 partnerRouter.get('/dashboard', partnerController.getDashboard);
 partnerRouter.get('/earnings', partnerController.getEarnings);
 partnerRouter.get('/withdrawals', partnerController.listWithdrawals);

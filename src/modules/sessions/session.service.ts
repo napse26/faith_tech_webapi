@@ -9,10 +9,15 @@ import { ForbiddenError, NotFoundError, UnauthorizedError } from '../../common/e
 import { TokenPair } from './session.types';
 import { auditService } from '../audit/audit.service';
 
+export type AccessTokenType = 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' | 'ASTROLOGER_ACCESS';
+
 export interface JwtPayload {
   sub: string; // userId as string
   sid: string; // sessionId
   jti: string; // token unique identifier
+  typ?: AccessTokenType;
+  astrologerId?: string;
+  role?: string;
   iss?: string;
   aud?: string;
   iat?: number;
@@ -47,14 +52,19 @@ export class SessionService {
   }
 
   /**
-   * Generates a stateless JWT access token.
+   * Generates a stateless JWT access token scoped to a specific app surface (CUSTOMER_ACCESS or ADMIN_ACCESS).
    */
-  public generateAccessToken(userId: bigint | string | number, sessionId: string): string {
+  public generateAccessToken(
+    userId: bigint | string | number,
+    sessionId: string,
+    tokenType: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' = 'CUSTOMER_ACCESS'
+  ): string {
     const tokenId = uuidv4();
     return jwt.sign(
       {
         sub: userId.toString(),
         sid: sessionId,
+        typ: tokenType,
         jti: tokenId
       },
       env.JWT_ACCESS_SECRET,
@@ -102,6 +112,7 @@ export class SessionService {
       deviceName?: string;
       ipAddress?: string;
       userAgent?: string;
+      tokenType?: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS';
     },
     tx: Prisma.TransactionClient = prisma
   ): Promise<TokenPair> {
@@ -126,7 +137,11 @@ export class SessionService {
       tx
     );
 
-    const accessToken = this.generateAccessToken(parsedUserId, session.id);
+    const accessToken = this.generateAccessToken(
+      parsedUserId,
+      session.id,
+      params.tokenType || 'CUSTOMER_ACCESS'
+    );
 
     return {
       accessToken,
@@ -142,7 +157,9 @@ export class SessionService {
   async rotateRefreshToken(
     rawRefreshToken: string,
     ipAddress?: string,
-    userAgent?: string
+    userAgent?: string,
+    tokenType: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' = 'CUSTOMER_ACCESS',
+    validateUser?: (userId: bigint) => Promise<void>
   ): Promise<TokenPair> {
     const tokenHash = hashToken(rawRefreshToken);
 
@@ -174,6 +191,10 @@ export class SessionService {
       throw new UnauthorizedError('Refresh token has expired', 'INVALID_REFRESH_TOKEN');
     }
 
+    if (validateUser) {
+      await validateUser(session.user_id);
+    }
+
     // Perform atomic rotation
     return prisma.$transaction(async (tx) => {
       const current = await sessionRepository.findById(session.id, tx);
@@ -188,7 +209,7 @@ export class SessionService {
 
       await sessionRepository.updateRefreshToken(current.id, newRefreshTokenHash, newExpiresAt, tx);
 
-      const newAccessToken = this.generateAccessToken(current.user_id, current.id);
+      const newAccessToken = this.generateAccessToken(current.user_id, current.id, tokenType);
 
       await auditService.log(
         {

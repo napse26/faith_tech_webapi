@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { paymentController } from './payment.controller';
-import { authenticate } from '../../common/middleware/auth.middleware';
+import { authenticateCustomer } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { topupOrderSchema, verifyTopupSchema } from '../wallet/wallet.schemas';
 
@@ -10,7 +10,7 @@ const router = Router();
 router.post('/webhooks/:provider', paymentController.handleWebhook);
 
 // 2. Authenticated customer payment routes
-router.use(authenticate);
+router.use(authenticateCustomer);
 
 router.post('/orders', validate({ body: topupOrderSchema }), paymentController.createOrder);
 router.get('/orders/:id', paymentController.getOrder);

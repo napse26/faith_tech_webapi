@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { adminAstrologerController } from './admin-astrologer.controller';
-import { authenticate, requireRole } from '../../common/middleware/auth.middleware';
+import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
   adminReviewApplicationSchema,
@@ -14,7 +14,7 @@ import {
 const router = Router();
 
 // Protect all admin astrologer endpoints with ADMIN or SUPER_ADMIN role
-router.use(authenticate, requireRole('ADMIN', 'SUPER_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'));
 
 // List and view applications
 router.get('/', adminAstrologerController.listApplications);
