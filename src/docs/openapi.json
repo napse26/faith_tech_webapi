@@ -67,6 +67,10 @@
           },
           "traceId": {
             "type": "string"
+          },
+          "errorCode": {
+            "type": "string",
+            "nullable": true
           }
         }
       },
@@ -755,6 +759,183 @@
             "type": "string",
             "example": "1234",
             "description": "Alternative parameter for verificationCode"
+          }
+        }
+      },
+      "AstrologerAuthLoginRequest": {
+        "type": "object",
+        "required": [
+          "mobileNumber"
+        ],
+        "properties": {
+          "mobileNumber": {
+            "type": "string",
+            "example": "9811122205"
+          },
+          "countryCode": {
+            "type": "string",
+            "default": "+91",
+            "example": "+91"
+          },
+          "deviceId": {
+            "type": "string",
+            "example": "device_unique_id"
+          },
+          "deviceType": {
+            "type": "string",
+            "enum": [
+              "ANDROID",
+              "IOS",
+              "WEB"
+            ],
+            "example": "ANDROID"
+          },
+          "fcmToken": {
+            "type": "string",
+            "example": "firebase_device_token"
+          }
+        }
+      },
+      "AstrologerAuthVerifyOtpRequest": {
+        "type": "object",
+        "required": [
+          "mobileNumber",
+          "otp"
+        ],
+        "properties": {
+          "mobileNumber": {
+            "type": "string",
+            "example": "9811122205"
+          },
+          "countryCode": {
+            "type": "string",
+            "default": "+91",
+            "example": "+91"
+          },
+          "otp": {
+            "type": "string",
+            "example": "1234"
+          },
+          "deviceId": {
+            "type": "string",
+            "example": "device_unique_id"
+          },
+          "deviceType": {
+            "type": "string",
+            "enum": [
+              "ANDROID",
+              "IOS",
+              "WEB"
+            ],
+            "example": "ANDROID"
+          },
+          "fcmToken": {
+            "type": "string",
+            "example": "firebase_device_token"
+          }
+        }
+      },
+      "AstrologerAuthResendOtpRequest": {
+        "type": "object",
+        "required": [
+          "mobileNumber"
+        ],
+        "properties": {
+          "mobileNumber": {
+            "type": "string",
+            "example": "9811122205"
+          },
+          "countryCode": {
+            "type": "string",
+            "default": "+91",
+            "example": "+91"
+          },
+          "deviceId": {
+            "type": "string",
+            "example": "device_unique_id"
+          },
+          "deviceType": {
+            "type": "string",
+            "enum": [
+              "ANDROID",
+              "IOS",
+              "WEB"
+            ],
+            "example": "ANDROID"
+          },
+          "fcmToken": {
+            "type": "string",
+            "example": "firebase_device_token"
+          }
+        }
+      },
+      "AstrologerAuthRefreshTokenRequest": {
+        "type": "object",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "type": "string",
+            "example": "opaque_refresh_token_hex"
+          }
+        }
+      },
+      "AstrologerAuthProfile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "example": 5
+          },
+          "userId": {
+            "type": "integer",
+            "example": 10
+          },
+          "fullName": {
+            "type": "string",
+            "example": "Meera Tarot Reader"
+          },
+          "displayName": {
+            "type": "string",
+            "example": "Meera Tarot Reader"
+          },
+          "mobileNumber": {
+            "type": "string",
+            "example": "9811122205"
+          },
+          "email": {
+            "type": "string",
+            "nullable": true,
+            "example": "tarotmeera@dharma.com"
+          },
+          "profileImage": {
+            "type": "string",
+            "nullable": true
+          },
+          "approvalStatus": {
+            "type": "string",
+            "example": "APPROVED"
+          },
+          "isVerified": {
+            "type": "boolean",
+            "example": true
+          },
+          "isOnline": {
+            "type": "boolean",
+            "example": true
+          },
+          "experienceYears": {
+            "type": "integer",
+            "example": 8
+          },
+          "avgRating": {
+            "type": "number",
+            "example": 4.8
+          },
+          "totalConsultations": {
+            "type": "integer",
+            "example": 150
           }
         }
       }
@@ -12334,6 +12515,204 @@
           }
         }
       }
+    },
+    "/api/v1/astrologer/auth/login": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Initiate Astrologer OTP Login",
+        "description": "Validates mobile number, checks astrologer existence and APPROVED onboarding status, and dispatches a hashed 4-digit OTP (sample OTP 1234 in non-production).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AstrologerAuthLoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OTP sent successfully"
+          },
+          "400": {
+            "description": "Invalid phone number or payload"
+          },
+          "403": {
+            "description": "Ineligible status (ONBOARDING_INCOMPLETE, APPROVAL_PENDING, APPLICATION_REJECTED, ACCOUNT_SUSPENDED, ACCOUNT_BLOCKED)"
+          },
+          "404": {
+            "description": "Astrologer not found (ASTROLOGER_NOT_FOUND)"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/auth/verify-otp": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Verify Astrologer Login OTP",
+        "description": "Validates OTP, enforces expiry and max attempts, re-verifies APPROVED status, and issues JWT access + refresh tokens.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AstrologerAuthVerifyOtpRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login successful with JWT accessToken, refreshToken, and astrologer profile"
+          },
+          "400": {
+            "description": "INVALID_OTP or OTP_EXPIRED"
+          },
+          "403": {
+            "description": "Astrologer status no longer APPROVED"
+          },
+          "404": {
+            "description": "ASTROLOGER_NOT_FOUND"
+          },
+          "429": {
+            "description": "OTP_ATTEMPTS_EXCEEDED or rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/auth/resend-otp": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Resend Astrologer Login OTP",
+        "description": "Re-validates eligibility, enforces resend cooldown and max resend limit, invalidates previous OTP, and sends a fresh OTP.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AstrologerAuthResendOtpRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New OTP sent successfully"
+          },
+          "403": {
+            "description": "Ineligible astrologer status"
+          },
+          "404": {
+            "description": "ASTROLOGER_NOT_FOUND"
+          },
+          "429": {
+            "description": "RESEND_COOLDOWN_ACTIVE or RESEND_LIMIT_EXCEEDED"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/auth/refresh-token": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Refresh Astrologer Tokens",
+        "description": "Validates refresh token, checks revocation/reuse and live APPROVED status, rotates refresh token atomically, and issues a new access token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AstrologerAuthRefreshTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Tokens refreshed successfully"
+          },
+          "401": {
+            "description": "INVALID_REFRESH_TOKEN or SESSION_EXPIRED"
+          },
+          "403": {
+            "description": "Account suspended/blocked or no longer approved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/auth/logout": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Logout Astrologer Session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refreshToken": {
+                    "type": "string"
+                  },
+                  "deviceId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logged out successfully and session revoked"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or SESSION_EXPIRED"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/auth/me": {
+      "get": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Get Logged-in Astrologer Profile",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated astrologer profile and approval status"
+          },
+          "401": {
+            "description": "UNAUTHORIZED, INVALID_ACCESS_TOKEN, or SESSION_EXPIRED"
+          },
+          "403": {
+            "description": "ACCOUNT_SUSPENDED or ACCOUNT_BLOCKED"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -12424,6 +12803,10 @@
     {
       "name": "Admin - Refund Configuration & Management",
       "description": "Dynamic Bank/Wallet refund limit configuration, history, approval, retry, and settlement APIs"
+    },
+    {
+      "name": "Astrologer Authentication",
+      "description": "Dedicated OTP-based authentication for admin-approved astrologers (strictly isolated from customer authentication)."
     }
   ]
 }

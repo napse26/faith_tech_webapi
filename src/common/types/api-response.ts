@@ -12,6 +12,7 @@ export interface ApiErrorDetail {
 export interface ApiResponse<T = unknown> {
   success: boolean;
   message: string;
+  errorCode?: string;
   data: T | null;
   error?: ApiErrorDetail;
   errors: ApiFieldError[];
@@ -42,6 +43,7 @@ export function createErrorResponse(
   return {
     success: false,
     message,
+    errorCode: primaryCode,
     data: null,
     error: {
       code: primaryCode,

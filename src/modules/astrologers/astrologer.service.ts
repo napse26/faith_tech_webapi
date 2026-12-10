@@ -1891,6 +1891,19 @@ export class AstrologerService {
           reason: dto.reason
         }
       });
+
+      // Immediately revoke all active astrologer authentication sessions
+      await tx.astrologer_sessions.updateMany({
+        where: {
+          astrologer_id: astrologerId,
+          revoked_at: null
+        },
+        data: {
+          revoked_at: new Date(),
+          fcm_token: null,
+          updated_at: new Date()
+        }
+      });
     });
 
     return {

@@ -1,0 +1,227 @@
+{
+  "info": {
+    "name": "FaithTech Astrologer Authentication API",
+    "description": "Standalone Postman collection for Astrologer OTP Authentication, Refresh Token Rotation, Profile, and Logout.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "astroAccessToken",
+      "value": ""
+    },
+    {
+      "key": "astroRefreshToken",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Astrologer Login (Send OTP)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mobileNumber\": \"9811122205\",\n  \"countryCode\": \"+91\",\n  \"deviceId\": \"postman-astro-device-1\",\n  \"deviceType\": \"ANDROID\",\n  \"fcmToken\": \"postman_sample_fcm_token\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "login"
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Verify Astrologer OTP",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.success && json.data) {",
+              "  pm.collectionVariables.set(astroAccessToken, json.data.accessToken);",
+              "  pm.collectionVariables.set(astroRefreshToken, json.data.refreshToken);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mobileNumber\": \"9811122205\",\n  \"countryCode\": \"+91\",\n  \"otp\": \"1234\",\n  \"deviceId\": \"postman-astro-device-1\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/verify-otp",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "verify-otp"
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Resend Astrologer OTP",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mobileNumber\": \"9811122205\",\n  \"countryCode\": \"+91\",\n  \"deviceId\": \"postman-astro-device-1\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/resend-otp",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "resend-otp"
+          ]
+        }
+      }
+    },
+    {
+      "name": "4. Get Logged-in Astrologer Profile (/me)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{astroAccessToken}}"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/me",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "me"
+          ]
+        }
+      }
+    },
+    {
+      "name": "5. Refresh Astrologer Token",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.success && json.data) {",
+              "  pm.collectionVariables.set(astroAccessToken, json.data.accessToken);",
+              "  pm.collectionVariables.set(astroRefreshToken, json.data.refreshToken);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refreshToken\": \"{{astroRefreshToken}}\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/refresh-token",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "refresh-token"
+          ]
+        }
+      }
+    },
+    {
+      "name": "6. Logout Astrologer",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{astroAccessToken}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refreshToken\": \"{{astroRefreshToken}}\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/astrologer/auth/logout",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "astrologer",
+            "auth",
+            "logout"
+          ]
+        }
+      }
+    }
+  ]
+}

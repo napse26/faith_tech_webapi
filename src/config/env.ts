@@ -35,6 +35,38 @@ const envSchema = z.object({
   JWT_ACCESS_TOKEN_TTL: z.string().default('24h'),
   REFRESH_TOKEN_TTL_DAYS: z.string().transform(Number).default('30'),
 
+  ASTROLOGER_JWT_ACCESS_TOKEN_TTL: z.string().default('15m'),
+  ASTROLOGER_REFRESH_TOKEN_TTL_DAYS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 30))
+    .default('30'),
+  ASTROLOGER_OTP_LENGTH: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 4))
+    .default('4'),
+  ASTROLOGER_OTP_EXPIRY_SECONDS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 300))
+    .default('300'),
+  ASTROLOGER_OTP_MAX_ATTEMPTS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 5))
+    .default('5'),
+  ASTROLOGER_OTP_RESEND_COOLDOWN_SECONDS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 60))
+    .default('60'),
+  ASTROLOGER_OTP_MAX_RESENDS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? Number(v) : 5))
+    .default('5'),
+
   OTP_LENGTH: z.string().optional().transform((v) => (v ? Number(v) : 4)).default('4'),
   OTP_TTL_SECONDS: z
     .string()

@@ -60,6 +60,7 @@ export class AuthService {
         where: { mobile_no: verification.phoneNumber },
         include: {
           user_roles: {
+            orderBy: { user_role_id: 'asc' },
             include: { roles: true }
           },
           customer_details_customer_details_user_idTousers: true
@@ -67,7 +68,7 @@ export class AuthService {
       });
 
       let isNewUser = false;
-      let primaryRole = 'CUSTOMER';
+      let primaryRole: string;
 
       if (!user) {
         // Customer does not exist: create user record
@@ -88,12 +89,13 @@ export class AuthService {
           }
         });
 
-        // Assign default CUSTOMER role (role_id = 1)
-        await tx.user_roles.create({
+        // Assign CUSTOMER role (role_id = 1) in user_roles on signup
+        const createdUserRole = await tx.user_roles.create({
           data: {
             user_id: user.user_id,
             role_id: 1
-          }
+          },
+          include: { roles: true }
         });
 
         // Create empty customer profile
@@ -103,7 +105,7 @@ export class AuthService {
           }
         });
 
-        primaryRole = 'CUSTOMER';
+        primaryRole = createdUserRole.roles.role_name;
 
         await auditService.log(
           {
@@ -136,7 +138,15 @@ export class AuthService {
           });
         }
 
-        primaryRole = user.user_roles[0]?.roles?.role_name || 'CUSTOMER';
+        const existingRoles = user.user_roles
+          .map(ur => ur.roles?.role_name)
+          .filter((r): r is string => Boolean(r));
+
+        if (existingRoles.length === 0) {
+          throw new ForbiddenError('Account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED');
+        }
+
+        primaryRole = existingRoles[0];
 
         await auditService.log(
           {
@@ -235,6 +245,7 @@ export class AuthService {
       where: { user_id: parsedUserId },
       include: {
         user_roles: {
+          orderBy: { user_role_id: 'asc' },
           include: { roles: true }
         },
         customer_details_customer_details_user_idTousers: true
@@ -245,11 +256,19 @@ export class AuthService {
       throw new NotFoundError('User not found', 'USER_NOT_FOUND');
     }
 
+    const userRoles = user.user_roles
+      .map(ur => ur.roles?.role_name)
+      .filter((r): r is string => Boolean(r));
+
+    if (userRoles.length === 0) {
+      throw new ForbiddenError('Account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED');
+    }
+
     const customerProfile = user.customer_details_customer_details_user_idTousers;
     const customerName =
       user.full_name ||
       (customerProfile?.first_name ? `${customerProfile.first_name} ${customerProfile.last_name || ''}`.trim() : null);
-    const primaryRole = user.user_roles[0]?.roles?.role_name || 'CUSTOMER';
+    const primaryRole = userRoles[0];
     const isProfileComplete = !!(customerName && customerProfile?.gender && customerProfile?.date_of_birth);
 
     return {

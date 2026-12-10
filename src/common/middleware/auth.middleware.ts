@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
+import { assertAstrologerEligible } from '../../modules/astrologer-auth/astrologer-eligibility';
 
 export interface AuthenticatedUser {
   id: string;
@@ -36,7 +37,81 @@ export async function authenticate(
   const token = authHeader.substring(7).trim();
 
   try {
-    const payload = sessionService.verifyAccessToken(token);
+    const payload = sessionService.verifyAccessToken(token) as any;
+
+    // If token was issued via Astrologer Auth, validate against astrologer_sessions & live APPROVED status
+    if (payload.typ === 'ASTROLOGER_ACCESS' && payload.astrologerId) {
+      const astrologerId = BigInt(payload.astrologerId);
+      const userId = BigInt(payload.sub);
+
+      const [astroSession, astro] = await Promise.all([
+        prisma.astrologer_sessions.findUnique({
+          where: { id: payload.sid },
+          select: { id: true, astrologer_id: true, revoked_at: true, expires_at: true }
+        }),
+        prisma.astrologers.findUnique({
+          where: { astrologer_id: astrologerId },
+          include: {
+            users_astrologers_user_idTousers: {
+              select: {
+                user_id: true,
+                mobile_no: true,
+                status: true,
+                is_active: true,
+                user_roles: {
+                  orderBy: { user_role_id: 'asc' },
+                  select: { roles: { select: { role_name: true } } }
+                }
+              }
+            }
+          }
+        })
+      ]);
+
+      if (
+        !astroSession ||
+        astroSession.astrologer_id !== astrologerId ||
+        astroSession.revoked_at !== null ||
+        astroSession.expires_at < new Date()
+      ) {
+        next(new UnauthorizedError('Session has been revoked or expired', 'SESSION_EXPIRED'));
+        return;
+      }
+
+      if (!astro || astro.user_id !== userId) {
+        next(new UnauthorizedError('Astrologer account not found', 'ASTROLOGER_NOT_FOUND'));
+        return;
+      }
+
+      const astroUser = astro.users_astrologers_user_idTousers;
+      assertAstrologerEligible({
+        onboardingStatus: astro.onboarding_status,
+        userStatus: astroUser.status,
+        userIsActive: astroUser.is_active
+      });
+
+      const astroRoles = astroUser.user_roles
+        .map(ur => ur.roles?.role_name)
+        .filter(Boolean) as string[];
+
+      if (astroRoles.length === 0) {
+        next(new ForbiddenError('User account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED'));
+        return;
+      }
+
+      req.user = {
+        id: astroUser.user_id.toString(),
+        userId: astroUser.user_id,
+        sessionId: astroSession.id,
+        mobileNumber: astroUser.mobile_no,
+        role: astroRoles.includes('ASTROLOGER') ? 'ASTROLOGER' : astroRoles[0],
+        roles: astroRoles,
+        status: astroUser.status || 'ACTIVE'
+      };
+
+      next();
+      return;
+    }
 
     const userId = BigInt(payload.sub);
 
@@ -54,6 +129,7 @@ export async function authenticate(
           status: true,
           is_active: true,
           user_roles: {
+            orderBy: { user_role_id: 'asc' },
             select: {
               roles: {
                 select: { role_name: true }
@@ -93,15 +169,19 @@ export async function authenticate(
     }
 
     const userRoles = user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[];
-    const primaryRole = userRoles[0] || 'CUSTOMER';
+
+    if (userRoles.length === 0) {
+      next(new ForbiddenError('User account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED'));
+      return;
+    }
 
     req.user = {
       id: user.user_id.toString(),
       userId: user.user_id,
       sessionId: payload.sid,
       mobileNumber: user.mobile_no,
-      role: primaryRole,
-      roles: userRoles.length > 0 ? userRoles : ['CUSTOMER'],
+      role: userRoles[0],
+      roles: userRoles,
       status: accountStatus
     };
 
@@ -118,7 +198,11 @@ export function requireRole(...allowedRoles: string[]) {
       return;
     }
 
-    const userRoles = req.user.roles || [req.user.role];
+    const userRoles = req.user.roles;
+    if (!userRoles || userRoles.length === 0) {
+      next(new ForbiddenError('User account has no assigned role', 'ROLE_NOT_ASSIGNED'));
+      return;
+    }
     const hasRole = allowedRoles.some(role => userRoles.includes(role));
 
     if (!hasRole) {
@@ -161,6 +245,7 @@ export async function optionalAuthenticate(
       where: { user_id: BigInt(payload.sub) },
       include: {
         user_roles: {
+          orderBy: { user_role_id: 'asc' },
           include: {
             roles: true
           }
@@ -170,17 +255,18 @@ export async function optionalAuthenticate(
 
     if (user) {
       const userRoles = user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[];
-      const primaryRole = userRoles[0] || 'CUSTOMER';
 
-      req.user = {
-        id: user.user_id.toString(),
-        userId: user.user_id,
-        sessionId: payload.sid,
-        mobileNumber: user.mobile_no,
-        role: primaryRole,
-        roles: userRoles.length > 0 ? userRoles : ['CUSTOMER'],
-        status: user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE')
-      };
+      if (userRoles.length > 0) {
+        req.user = {
+          id: user.user_id.toString(),
+          userId: user.user_id,
+          sessionId: payload.sid,
+          mobileNumber: user.mobile_no,
+          role: userRoles[0],
+          roles: userRoles,
+          status: user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE')
+        };
+      }
     }
   } catch {
     // Ignore invalid token on optional auth
