@@ -2497,269 +2497,6 @@
         }
       }
     },
-    "/api/v1/astrologers/apply": {
-      "post": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Initiate an astrologer application draft",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "displayName"
-                ],
-                "properties": {
-                  "displayName": {
-                    "type": "string",
-                    "example": "Pandit Sharma"
-                  },
-                  "legalName": {
-                    "type": "string",
-                    "example": "Rameshwar Sharma"
-                  },
-                  "gender": {
-                    "type": "string",
-                    "enum": [
-                      "MALE",
-                      "FEMALE",
-                      "OTHER"
-                    ]
-                  },
-                  "experienceYears": {
-                    "type": "integer",
-                    "example": 12
-                  },
-                  "qualification": {
-                    "type": "string",
-                    "example": "Acharya in Jyotish"
-                  },
-                  "aboutMe": {
-                    "type": "string",
-                    "example": "Vedic astrology practitioner with 12+ years experience."
-                  },
-                  "astrologyTradition": {
-                    "type": "string",
-                    "example": "Parashari Vedic"
-                  },
-                  "city": {
-                    "type": "string",
-                    "example": "Varanasi"
-                  },
-                  "state": {
-                    "type": "string",
-                    "example": "Uttar Pradesh"
-                  },
-                  "country": {
-                    "type": "string",
-                    "default": "India"
-                  },
-                  "timezone": {
-                    "type": "string",
-                    "default": "Asia/Kolkata"
-                  },
-                  "specializationIds": {
-                    "type": "array",
-                    "items": {
-                      "type": "integer"
-                    },
-                    "example": [
-                      1,
-                      2
-                    ]
-                  },
-                  "languageIds": {
-                    "type": "array",
-                    "items": {
-                      "type": "integer"
-                    },
-                    "example": [
-                      1,
-                      2
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Application draft created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/astrologers/application": {
-      "get": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Get own application draft & completion score",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Application details and percentage",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Update application draft details",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "displayName": {
-                    "type": "string"
-                  },
-                  "legalName": {
-                    "type": "string"
-                  },
-                  "gender": {
-                    "type": "string"
-                  },
-                  "experienceYears": {
-                    "type": "integer"
-                  },
-                  "aboutMe": {
-                    "type": "string"
-                  },
-                  "city": {
-                    "type": "string"
-                  },
-                  "state": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Application draft updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/astrologers/application/submit": {
-      "post": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Submit astrologer application for admin review",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Application submitted successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/astrologers/application/resubmit": {
-      "post": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Resubmit application after making requested changes",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Application resubmitted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/astrologers/application/status": {
-      "get": {
-        "tags": [
-          "Astrologer Application & Onboarding"
-        ],
-        "summary": "Get application review status & audit history",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Current onboarding status, notes, and transition timeline",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/astrologers/profile": {
       "get": {
         "tags": [
@@ -4272,6 +4009,118 @@
         "responses": {
           "200": {
             "description": "Changes requested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/{astrologerId}/shortlist": {
+      "post": {
+        "tags": [
+          "Admin - Astrologer Lifecycle"
+        ],
+        "summary": "Shortlist astrologer profile for interview (PROFILE_SHORTLISTED)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "astrologerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "notes": {
+                    "type": "string"
+                  },
+                  "scheduledAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "meetingUrl": {
+                    "type": "string",
+                    "example": "https://meet.google.com/abc-defg-hij"
+                  },
+                  "officialCallerNumbers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Application shortlisted for interview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/{astrologerId}/evaluate": {
+      "post": {
+        "tags": [
+          "Admin - Astrologer Lifecycle"
+        ],
+        "summary": "Move astrologer application to final evaluation (UNDER_EVALUATION)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "astrologerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "notes": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Application moved to UNDER_EVALUATION",
             "content": {
               "application/json": {
                 "schema": {
@@ -12516,13 +12365,75 @@
         }
       }
     },
+    "/api/v1/astrologer/auth/register": {
+      "post": {
+        "tags": [
+          "Astrologer Authentication"
+        ],
+        "summary": "Register / Apply as Astrologer (Common User + DRAFT Profile + OTP)",
+        "description": "Creates or reuses the common users record (supports existing CUSTOMER multi-role), assigns the ASTROLOGER role, initializes an astrologers onboarding profile in DRAFT status with a generated applicationToken, and dispatches a 4-digit OTP (sample OTP 1234 in non-production).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mobileNumber"
+                ],
+                "properties": {
+                  "mobileNumber": {
+                    "type": "string",
+                    "example": "9876543210"
+                  },
+                  "countryCode": {
+                    "type": "string",
+                    "example": "+91"
+                  },
+                  "fullName": {
+                    "type": "string",
+                    "example": "Acharya Raghav"
+                  },
+                  "email": {
+                    "type": "string",
+                    "example": "raghav@example.com"
+                  },
+                  "deviceId": {
+                    "type": "string"
+                  },
+                  "deviceType": {
+                    "type": "string",
+                    "enum": [
+                      "ANDROID",
+                      "IOS",
+                      "WEB"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Astrologer registration initialized in DRAFT status and OTP sent"
+          },
+          "400": {
+            "description": "Invalid phone number or payload"
+          },
+          "403": {
+            "description": "ACCOUNT_BLOCKED or ACCOUNT_DELETED"
+          }
+        }
+      }
+    },
     "/api/v1/astrologer/auth/login": {
       "post": {
         "tags": [
           "Astrologer Authentication"
         ],
         "summary": "Initiate Astrologer OTP Login",
-        "description": "Validates mobile number, checks astrologer existence and APPROVED onboarding status, and dispatches a hashed 4-digit OTP (sample OTP 1234 in non-production).",
+        "description": "Validates mobile number and dispatches a hashed 4-digit OTP (sample OTP 1234 in non-production) for all non-blocked astrologers regardless of approval status (DRAFT, SUBMITTED, UNDER_REVIEW, ACTION_REQUIRED, PROFILE_SHORTLISTED, UNDER_EVALUATION, SELECTED/APPROVED, REJECTED, SUSPENDED).",
         "requestBody": {
           "required": true,
           "content": {
@@ -12541,10 +12452,10 @@
             "description": "Invalid phone number or payload"
           },
           "403": {
-            "description": "Ineligible status (ONBOARDING_INCOMPLETE, APPROVAL_PENDING, APPLICATION_REJECTED, ACCOUNT_SUSPENDED, ACCOUNT_BLOCKED)"
+            "description": "ACCOUNT_BLOCKED or ACCOUNT_DELETED"
           },
           "404": {
-            "description": "Astrologer not found (ASTROLOGER_NOT_FOUND)"
+            "description": "Astrologer not found (ASTROLOGER_NOT_FOUND — register via /api/v1/astrologer/auth/register)"
           },
           "429": {
             "description": "Rate limit exceeded"
@@ -12557,8 +12468,8 @@
         "tags": [
           "Astrologer Authentication"
         ],
-        "summary": "Verify Astrologer Login OTP",
-        "description": "Validates OTP, enforces expiry and max attempts, re-verifies APPROVED status, and issues JWT access + refresh tokens.",
+        "summary": "Verify Astrologer Login/Registration OTP",
+        "description": "Validates OTP, marks mobile verified, and returns JWT access + refresh tokens along with Section 7 user, profile, onboarding, and server-controlled permissions payloads.",
         "requestBody": {
           "required": true,
           "content": {
@@ -12571,19 +12482,411 @@
         },
         "responses": {
           "200": {
-            "description": "Login successful with JWT accessToken, refreshToken, and astrologer profile"
+            "description": "Authentication successful with JWT tokens, user, profile, onboarding, and permissions"
           },
           "400": {
             "description": "INVALID_OTP or OTP_EXPIRED"
           },
           "403": {
-            "description": "Astrologer status no longer APPROVED"
+            "description": "ACCOUNT_BLOCKED or ACCOUNT_DELETED"
           },
           "404": {
             "description": "ASTROLOGER_NOT_FOUND"
           },
           "429": {
             "description": "OTP_ATTEMPTS_EXCEEDED or rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/bootstrap": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Get Partner Bootstrap (Profile, Draft State, Permissions & Next Route)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bootstrap snapshot with saved draft details, applicationToken, onboardingStatus, permissions, steps, and nextRoute"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or SESSION_EXPIRED"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/application/draft": {
+      "put": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Save / Update Astrologer Application Draft (Steps 1-5)",
+        "description": "Creates or updates the authenticated astrologer's onboarding application draft (allowed in DRAFT, IN_PROGRESS, ACTION_REQUIRED, INTERVIEW_CLEARED, FINAL_VERIFICATION_PENDING). Returns 403 APPLICATION_LOCKED once submitted or selected.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "draftStep": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5,
+                    "example": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "example": "Acharya Raj Sharma"
+                  },
+                  "legalName": {
+                    "type": "string",
+                    "example": "Raj Sharma"
+                  },
+                  "dateOfBirth": {
+                    "type": "string",
+                    "example": "1988-08-15"
+                  },
+                  "gender": {
+                    "type": "string",
+                    "enum": [
+                      "MALE",
+                      "FEMALE",
+                      "OTHER"
+                    ],
+                    "example": "MALE"
+                  },
+                  "city": {
+                    "type": "string",
+                    "example": "Noida"
+                  },
+                  "state": {
+                    "type": "string",
+                    "example": "Uttar Pradesh"
+                  },
+                  "experienceYears": {
+                    "type": "integer",
+                    "example": 8
+                  },
+                  "learningSource": {
+                    "type": "string",
+                    "example": "Astrology Institute / College"
+                  },
+                  "qualification": {
+                    "type": "string",
+                    "example": "PhD / Acharya"
+                  },
+                  "instituteOrGuruName": {
+                    "type": "string",
+                    "example": "Bharatiya Vidya Bhavan, Delhi"
+                  },
+                  "dailyHoursAvailable": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 12,
+                    "example": 6
+                  },
+                  "hasFullTimeJob": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "activeOnAnotherApp": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "profileImage": {
+                    "type": "string",
+                    "example": "https://cdn.dharmadarshan.app/partner/avatar.jpg"
+                  },
+                  "instagramUrl": {
+                    "type": "string",
+                    "example": "https://instagram.com/acharyaraj"
+                  },
+                  "youtubeUrl": {
+                    "type": "string",
+                    "example": "https://youtube.com/@acharyaraj"
+                  },
+                  "aboutMe": {
+                    "type": "string",
+                    "maxLength": 250,
+                    "example": "Vedic astrologer with 8+ years of experience in Kundli and Vastu."
+                  },
+                  "topSpecialties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "Vedic",
+                      "Vastu"
+                    ]
+                  },
+                  "specializationNames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "Vedic",
+                      "Numerology"
+                    ]
+                  },
+                  "languageNames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "Hindi",
+                      "English"
+                    ]
+                  },
+                  "termsAccepted": {
+                    "type": "boolean",
+                    "example": true
+                  },
+                  "dpdpConsentVersion": {
+                    "type": "string",
+                    "example": "1.0"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Application draft saved successfully with applicationToken, onboardingStatus, draftStep, and permissions"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or SESSION_EXPIRED"
+          },
+          "403": {
+            "description": "APPLICATION_LOCKED if application is already submitted, under review, or selected"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/application/submit": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Submit / Resubmit Astrologer Application for Review",
+        "description": "Transitions DRAFT or ACTION_REQUIRED application to SUBMITTED, persists applicationToken, logs status history, and locks editing.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Application submitted with applicationToken and updated permissions"
+          },
+          "400": {
+            "description": "INCOMPLETE_PROFILE or INVALID_STATUS_FOR_SUBMIT"
+          },
+          "401": {
+            "description": "UNAUTHORIZED"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/application/status": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Get Live Step-by-Step Application Status & Permissions",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns applicationToken, canonical onboardingStatus, profileCompletionPercentage, ordered 6-step timeline, interview details, actionRequired fields, documents, and server-controlled permissions"
+          },
+          "401": {
+            "description": "UNAUTHORIZED or SESSION_EXPIRED"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/application/reapply": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Reopen Rejected Application After 3-Month Eligibility Window",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Application reset to DRAFT status for editing and resubmission"
+          },
+          "403": {
+            "description": "REAPPLY_NOT_ELIGIBLE if 3-month cooling period has not elapsed"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/interview/reschedule": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Request Interview Reschedule",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "example": "Unavailable at scheduled time"
+                  },
+                  "preferredSlotNote": {
+                    "type": "string",
+                    "example": "Tomorrow evening after 5 PM IST"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reschedule request submitted"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/kyc-bank": {
+      "put": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Save Post-Interview KYC & Bank Payout Details",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "panNumber": {
+                    "type": "string",
+                    "example": "ABCPS1234F"
+                  },
+                  "aadhaarMasked": {
+                    "type": "string",
+                    "example": "XXXX-XXXX-4521"
+                  },
+                  "digilockerVerified": {
+                    "type": "boolean"
+                  },
+                  "accountHolderName": {
+                    "type": "string"
+                  },
+                  "accountNumber": {
+                    "type": "string"
+                  },
+                  "bankName": {
+                    "type": "string"
+                  },
+                  "ifscCode": {
+                    "type": "string",
+                    "example": "HDFC0001234"
+                  },
+                  "payoutMethod": {
+                    "type": "string",
+                    "enum": [
+                      "BANK_TRANSFER",
+                      "UPI"
+                    ]
+                  },
+                  "upiId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "KYC and bank details saved"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/application/final-submit": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Submit Post-Interview Details for Final Verification",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Submitted for final verification"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/dashboard": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Get Live Partner Dashboard (Requires SELECTED/APPROVED Astrologer)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live metrics, rates, online status, and withdrawable balance"
+          },
+          "403": {
+            "description": "ONBOARDING_INCOMPLETE, APPROVAL_PENDING, APPLICATION_REJECTED, or ACCOUNT_SUSPENDED"
           }
         }
       }
@@ -12890,16 +13193,301 @@
           }
         }
       }
+    },
+    "/api/v1/partner/interview/complete": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Mark Scheduled Interview as Completed",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Interview marked completed; moved to evaluation pending"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/consultation-settings": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Get Partner Consultation Channels & Rates",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat, Audio, Video rates & availability preferences"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Update Partner Consultation Channels & Rates",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chatRate": {
+                    "type": "number",
+                    "example": 20
+                  },
+                  "callRate": {
+                    "type": "number",
+                    "example": 25
+                  },
+                  "videoRate": {
+                    "type": "number",
+                    "example": 40
+                  },
+                  "chatConsultationsEnabled": {
+                    "type": "boolean"
+                  },
+                  "audioConsultationsEnabled": {
+                    "type": "boolean"
+                  },
+                  "videoConsultationsEnabled": {
+                    "type": "boolean"
+                  },
+                  "preferredShift": {
+                    "type": "string",
+                    "enum": [
+                      "MORNING",
+                      "AFTERNOON",
+                      "EVENING",
+                      "NIGHT"
+                    ]
+                  },
+                  "isOnline": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Consultation settings updated"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/acknowledge-live": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Acknowledge Verified & Live Welcome Screen",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live welcome acknowledged"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/earnings": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Get Partner Earnings Ledger (Requires SELECTED/APPROVED)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TODAY",
+                "WEEK",
+                "MONTH"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Earnings summary and session credits"
+          },
+          "403": {
+            "description": "Not selected/approved"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/withdrawals": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "List Partner Withdrawals (Requires SELECTED/APPROVED)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Withdrawal history"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Request Partner Payout Withdrawal (Requires SELECTED/APPROVED)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount"
+                ],
+                "properties": {
+                  "amount": {
+                    "type": "number",
+                    "example": 500
+                  },
+                  "idempotencyKey": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Withdrawal requested"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/notifications": {
+      "get": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "List Partner Notifications",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Partner notifications"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/support-tickets": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Create Partner Support Ticket",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "description"
+                ],
+                "properties": {
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "PARTNER_ONBOARDING",
+                      "PARTNER_PAYOUT",
+                      "PARTNER_TECHNICAL",
+                      "GENERAL"
+                    ]
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Support ticket created with WhatsApp deep link"
+          }
+        }
+      }
     }
   },
   "tags": [
     {
       "name": "Astrologer Discovery (Public)",
       "description": "Public astrologer discovery and profile lookup"
-    },
-    {
-      "name": "Astrologer Application & Onboarding",
-      "description": "Astrologer self onboarding lifecycle"
     },
     {
       "name": "Astrologer Profile & Operations",
@@ -12988,6 +13576,10 @@
     {
       "name": "Admin Authentication",
       "description": "Username/Email + Password authentication for the Web Admin Panel. Issues ADMIN_ACCESS JWTs required by all /api/v1/admin/* endpoints."
+    },
+    {
+      "name": "Astrologer Onboarding",
+      "description": "Single canonical Astrologer Partner onboarding, draft saving, submission, live status tracking, interview, KYC/bank, and partner operations (/api/v1/partner/*)."
     }
   ]
 }

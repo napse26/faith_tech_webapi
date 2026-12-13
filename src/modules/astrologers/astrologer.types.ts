@@ -4,28 +4,15 @@ export type AstrologerOnboardingStatus =
   | 'SUBMITTED'
   | 'UNDER_REVIEW'
   | 'ACTION_REQUIRED'
+  | 'PROFILE_SHORTLISTED'
+  | 'UNDER_EVALUATION'
+  | 'SELECTED'
   | 'APPROVED'
   | 'REJECTED'
   | 'SUSPENDED'
   | 'INACTIVE';
 
 export type VerificationStatus = 'PENDING' | 'PENDING_REVIEW' | 'VERIFIED' | 'REJECTED';
-
-export interface ApplyAstrologerDto {
-  displayName: string;
-  legalName?: string;
-  gender?: string;
-  experienceYears?: number;
-  qualification?: string;
-  aboutMe?: string;
-  astrologyTradition?: string;
-  city?: string;
-  state?: string;
-  country?: string;
-  timezone?: string;
-  specializationIds?: number[];
-  languageIds?: number[];
-}
 
 export interface UpdateAstrologerProfileDto {
   displayName?: string;
@@ -119,7 +106,19 @@ export interface AdminReviewApplicationDto {
 
 export interface AdminRequestChangesDto {
   notes: string;
+  actionRequiredTitle?: string;
   actionRequiredFields: string[];
+}
+
+export interface AdminShortlistApplicationDto {
+  notes?: string;
+  scheduledAt?: string;
+  meetingUrl?: string;
+  officialCallerNumbers?: string[];
+}
+
+export interface AdminEvaluateApplicationDto {
+  notes?: string;
 }
 
 export interface AdminApproveApplicationDto {
@@ -130,6 +129,7 @@ export interface AdminApproveApplicationDto {
 export interface AdminRejectApplicationDto {
   reason: string;
   adminNotes?: string;
+  reapplyEligibleAfter?: string;
 }
 
 export interface AdminSuspendAstrologerDto {

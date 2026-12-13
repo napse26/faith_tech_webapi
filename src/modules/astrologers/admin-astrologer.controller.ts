@@ -61,6 +61,30 @@ export class AdminAstrologerController {
     }
   }
 
+  async shortlistApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminShortlistApplication(astrologerId, req.user!.userId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async evaluateApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminMoveToEvaluation(astrologerId, req.user!.userId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async approveApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const astrologerId = BigInt(req.params.astrologerId as string);

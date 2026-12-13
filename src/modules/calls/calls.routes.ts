@@ -5,6 +5,7 @@ import {
   authenticate,
   authenticateAstrologer,
   authenticateCustomer,
+  requireSelectedAstrologer,
 } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { BadRequestError, NotFoundError } from '../../common/errors/app-error';
@@ -213,6 +214,7 @@ router.post(
 router.post(
   '/:sessionId/accept',
   authenticateAstrologer,
+  requireSelectedAstrologer,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sessionId = String(req.params.sessionId);
@@ -284,6 +286,7 @@ router.post(
 router.post(
   '/:sessionId/reject',
   authenticateAstrologer,
+  requireSelectedAstrologer,
   validate({ body: callReasonSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {

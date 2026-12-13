@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { authenticateAstrologer } from '../../../common/middleware/auth.middleware';
+import {
+  authenticateAstrologer,
+  requireSelectedAstrologer
+} from '../../../common/middleware/auth.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { createRateLimiter } from '../../../common/middleware/rate-limiter';
 import { astrologerPresenceController } from '../controllers/astrologer-presence.controller';
@@ -21,7 +24,7 @@ const heartbeatLimiter = createRateLimiter({
   keyGenerator: (req) => `presence-hb:${req.user?.id || req.ip}`
 });
 
-router.use(authenticateAstrologer);
+router.use(authenticateAstrologer, requireSelectedAstrologer);
 
 router.post('/online', validate({ body: goOnlineSchema }), astrologerPresenceController.goOnline);
 router.post('/offline', validate({ body: goOfflineSchema }), astrologerPresenceController.goOffline);

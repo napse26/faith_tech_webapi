@@ -61,7 +61,11 @@ export class CustomerFollowService {
     }
 
     // Only active/approved astrologers can be followed
-    if (astro.onboarding_status && astro.onboarding_status !== 'APPROVED') {
+    if (
+      astro.onboarding_status &&
+      astro.onboarding_status !== 'APPROVED' &&
+      astro.onboarding_status !== 'SELECTED'
+    ) {
       throw new BadRequestError('Only active astrologers can be followed', 'ASTROLOGER_NOT_ACTIVE');
     }
 

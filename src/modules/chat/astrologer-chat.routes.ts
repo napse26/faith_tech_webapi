@@ -1,13 +1,16 @@
 import { Router } from 'express';
 import { astrologerChatController } from './astrologer-chat.controller';
 import { chatController } from './chat.controller';
-import { authenticateAstrologer } from '../../common/middleware/auth.middleware';
+import {
+  authenticateAstrologer,
+  requireSelectedAstrologer
+} from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { rejectChatRequestSchema, endChatSessionSchema, sendChatMessageSchema } from './chat.schemas';
 
 const router = Router();
 
-router.use(authenticateAstrologer);
+router.use(authenticateAstrologer, requireSelectedAstrologer);
 
 // 1. Astrologer incoming request management
 router.get('/requests', astrologerChatController.getPendingRequests);

@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { authenticateAstrologer } from '../../../common/middleware/auth.middleware';
+import {
+  authenticateAstrologer,
+  requireSelectedAstrologer
+} from '../../../common/middleware/auth.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { requirePricingMaker } from '../middleware/maker-checker.middleware';
 import { astrologerPricingController } from '../controllers/astrologer-pricing.controller';
@@ -12,7 +15,7 @@ import {
 
 const router = Router();
 
-router.use(authenticateAstrologer, requirePricingMaker);
+router.use(authenticateAstrologer, requireSelectedAstrologer, requirePricingMaker);
 
 // 1. Get current approved service pricing
 router.get('/', astrologerPricingController.getCurrentPricing);

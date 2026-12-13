@@ -2,10 +2,13 @@ import { Request, Response, NextFunction } from 'express';
 import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
-import { assertAstrologerEligible } from '../../modules/astrologer-auth/astrologer-eligibility';
-import { authenticateAstrologer } from '../../modules/astrologer-auth/astrologer-auth.middleware';
+import { assertAccountCanAuthenticate } from '../../modules/astrologer-auth/astrologer-eligibility';
+import {
+  authenticateAstrologer,
+  requireSelectedAstrologer,
+} from '../../modules/astrologer-auth/astrologer-auth.middleware';
 
-export { authenticateAstrologer };
+export { authenticateAstrologer, requireSelectedAstrologer };
 
 export const ADMIN_PANEL_ROLES = new Set([
   'ADMIN',
@@ -103,10 +106,9 @@ export async function authenticate(
       }
 
       const astroUser = astro.users_astrologers_user_idTousers;
-      assertAstrologerEligible({
-        onboardingStatus: astro.onboarding_status,
+      assertAccountCanAuthenticate({
         userStatus: astroUser.status,
-        userIsActive: astroUser.is_active
+        onboardingStatus: astro.onboarding_status
       });
 
       const astroRoles = astroUser.user_roles

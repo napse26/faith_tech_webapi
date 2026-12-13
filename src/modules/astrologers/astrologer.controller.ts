@@ -4,75 +4,7 @@ import { createSuccessResponse } from '../../common/types/api-response';
 import { BadRequestError } from '../../common/errors/app-error';
 
 export class AstrologerController {
-  // 1. APPLICATION & ONBOARDING
-
-  async apply(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.apply(req.user!.userId, req.body);
-      res.status(201).json(
-        createSuccessResponse(result, 'Astrologer application initiated successfully', req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async getApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.getApplication(req.user!.userId);
-      res.status(200).json(
-        createSuccessResponse(result, 'Astrologer application details retrieved', req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async updateDraft(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.updateDraft(req.user!.userId, req.body);
-      res.status(200).json(
-        createSuccessResponse(result, 'Application draft updated successfully', req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async submitApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.submitApplication(req.user!.userId);
-      res.status(200).json(
-        createSuccessResponse(result, result.message, req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async resubmitApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.resubmitApplication(req.user!.userId);
-      res.status(200).json(
-        createSuccessResponse(result, result.message, req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async getApplicationStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await astrologerService.getApplicationStatus(req.user!.userId);
-      res.status(200).json(
-        createSuccessResponse(result, 'Application status retrieved successfully', req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  // 2. PROFILE & PHOTOS
+  // 1. PROFILE & PHOTOS
 
   async getProfile(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {

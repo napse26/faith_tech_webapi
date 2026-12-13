@@ -4,6 +4,32 @@ import { createSuccessResponse } from '../../common/types/api-response';
 
 export class AstrologerAuthController {
   /**
+   * POST /api/v1/astrologer/auth/register
+   */
+  public register = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await astrologerAuthService.register(req.body, {
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      });
+
+      res
+        .status(result.isNewRegistration ? 201 : 200)
+        .json(
+          createSuccessResponse(
+            result,
+            result.isNewRegistration
+              ? 'Astrologer account registered. OTP sent to verify your mobile number.'
+              : 'Existing astrologer account found. OTP sent to your registered mobile number.',
+            req.traceId
+          )
+        );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
    * POST /api/v1/astrologer/auth/login
    */
   public login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {

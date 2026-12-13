@@ -5,6 +5,8 @@ import { validate } from '../../common/middleware/validate';
 import {
   adminReviewApplicationSchema,
   adminRequestChangesSchema,
+  adminShortlistApplicationSchema,
+  adminEvaluateApplicationSchema,
   adminApproveApplicationSchema,
   adminRejectApplicationSchema,
   adminSuspendAstrologerSchema,
@@ -31,6 +33,16 @@ router.post(
   '/:astrologerId/request-changes',
   validate({ body: adminRequestChangesSchema }),
   adminAstrologerController.requestChanges
+);
+router.post(
+  '/:astrologerId/shortlist',
+  validate({ body: adminShortlistApplicationSchema }),
+  adminAstrologerController.shortlistApplication
+);
+router.post(
+  '/:astrologerId/evaluate',
+  validate({ body: adminEvaluateApplicationSchema }),
+  adminAstrologerController.evaluateApplication
 );
 router.post(
   '/:astrologerId/approve',

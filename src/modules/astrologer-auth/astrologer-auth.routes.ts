@@ -7,6 +7,7 @@ import {
   astrologerLoginSchema,
   astrologerLogoutSchema,
   astrologerRefreshTokenSchema,
+  astrologerRegisterSchema,
   astrologerResendOtpSchema,
   astrologerVerifyOtpSchema,
 } from './astrologer-auth.schemas';
@@ -45,7 +46,15 @@ const astrologerRefreshLimiter = createRateLimiter({
   message: 'Too many token refresh requests. Please slow down.',
 });
 
-// A. Astrologer Login (Initiate OTP)
+// A0. Astrologer Registration (Creates common user + ASTROLOGER role + DRAFT profile + sends OTP)
+router.post(
+  '/register',
+  astrologerLoginLimiter,
+  validate({ body: astrologerRegisterSchema }),
+  astrologerAuthController.register
+);
+
+// A. Astrologer Login (Initiate OTP for pending, draft, in-process, or approved astrologers)
 router.post(
   '/login',
   astrologerLoginLimiter,

@@ -2,7 +2,12 @@ import { Request, Response, NextFunction } from 'express';
 import { UnauthorizedError } from '../../common/errors/app-error';
 import { astrologerAuthService } from './astrologer-auth.service';
 import { astrologerAuthRepository } from './astrologer-auth.repository';
-import { assertAstrologerEligible } from './astrologer-eligibility';
+import {
+  assertAccountCanAuthenticate,
+  assertAstrologerEligible,
+  computeAstrologerPermissions,
+  normalizeApplicationStatus,
+} from './astrologer-eligibility';
 import {
   ASTROLOGER_AUTH_ERROR_CODES,
   AuthenticatedAstrologer,
@@ -17,10 +22,13 @@ declare global {
 }
 
 /**
- * Middleware that authenticates an astrologer JWT access token, validates session liveness
- * in astrologer_sessions, and enforces live APPROVED status in PostgreSQL on every request.
+ * Authenticates an Astrologer App JWT (`typ: 'ASTROLOGER_ACCESS'`) against `astrologer_sessions`
+ * and loads live `users` + `astrologers` status and server-controlled permissions.
  *
- * Strictly rejects customer tokens and immediately invalidates suspended/blocked astrologers.
+ * Allows authenticated access for DRAFT, SUBMITTED, UNDER_REVIEW, ACTION_REQUIRED,
+ * PROFILE_SHORTLISTED, UNDER_EVALUATION, SELECTED/APPROVED, REJECTED, and restricted SUSPENDED
+ * so astrologers can manage drafts and track application status before approval.
+ * Strictly blocks BLOCKED/DELETED accounts and Customer/Admin tokens.
  */
 export async function authenticateAstrologer(
   req: Request,
@@ -78,12 +86,34 @@ export async function authenticateAstrologer(
 
     const user = astro.users_astrologers_user_idTousers;
 
-    // Live eligibility check: if suspended, blocked, or unapproved after login, immediately deny access
-    assertAstrologerEligible({
+    // Account-level gate: strictly reject BLOCKED or DELETED accounts
+    assertAccountCanAuthenticate({
+      userStatus: user.status,
+      onboardingStatus: astro.onboarding_status,
+    });
+
+    const applicationStatus = normalizeApplicationStatus(
+      astro.onboarding_status,
+      user.status,
+      user.is_active
+    );
+
+    const permissions = computeAstrologerPermissions({
       onboardingStatus: astro.onboarding_status,
       userStatus: user.status,
       userIsActive: user.is_active,
+      isVerified: astro.is_verified,
+      reapplyEligibleAfter: astro.reapply_eligible_after,
     });
+
+    const userRoles = user.user_roles
+      .map((ur) => ur.roles?.role_name)
+      .filter((r): r is string => Boolean(r));
+    const effectiveRoles = userRoles.includes('ASTROLOGER')
+      ? userRoles
+      : ['ASTROLOGER', ...userRoles];
+
+    const accountStatus = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
 
     req.astrologerAuth = {
       astrologerId: astro.astrologer_id,
@@ -91,13 +121,14 @@ export async function authenticateAstrologer(
       sessionId: session.id,
       mobileNumber: user.mobile_no,
       fullName: astro.display_name || astro.legal_name || user.full_name || 'Astrologer',
-      approvalStatus: astro.onboarding_status || 'APPROVED',
+      accountStatus,
+      applicationStatus,
+      rawOnboardingStatus: astro.onboarding_status || 'DRAFT',
+      approvalStatus: applicationStatus,
+      permissions,
+      roles: effectiveRoles,
       deviceId: session.device_id,
     };
-
-    const userRoles = user.user_roles
-      .map((ur) => ur.roles?.role_name)
-      .filter((r): r is string => Boolean(r));
 
     req.user = {
       id: user.user_id.toString(),
@@ -105,10 +136,38 @@ export async function authenticateAstrologer(
       sessionId: session.id,
       mobileNumber: user.mobile_no,
       role: 'ASTROLOGER',
-      roles: userRoles.includes('ASTROLOGER') ? userRoles : ['ASTROLOGER', ...userRoles],
-      status: user.status || 'ACTIVE',
+      roles: effectiveRoles,
+      status: accountStatus,
+      tokenType: 'ASTROLOGER_ACCESS',
     };
 
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Consultation & Full Dashboard Guard (must run after `authenticateAstrologer`).
+ * Strictly enforces that the astrologer's live DB status is SELECTED/APPROVED and account is ACTIVE.
+ * Immediately denies consultation/dashboard APIs if a previously approved astrologer is suspended.
+ */
+export function requireSelectedAstrologer(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void {
+  if (!req.astrologerAuth) {
+    next(new UnauthorizedError('Astrologer authentication required.', 'UNAUTHORIZED'));
+    return;
+  }
+
+  try {
+    assertAstrologerEligible({
+      onboardingStatus: req.astrologerAuth.rawOnboardingStatus,
+      userStatus: req.astrologerAuth.accountStatus,
+      userIsActive: req.astrologerAuth.accountStatus !== 'INACTIVE',
+    });
     next();
   } catch (error) {
     next(error);

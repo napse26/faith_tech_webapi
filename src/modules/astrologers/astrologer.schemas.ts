@@ -1,21 +1,5 @@
 import { z } from 'zod';
 
-export const applyAstrologerSchema = z.object({
-  displayName: z.string().min(2).max(200),
-  legalName: z.string().max(200).optional(),
-  gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional(),
-  experienceYears: z.number().int().min(0).max(100).optional(),
-  qualification: z.string().max(500).optional(),
-  aboutMe: z.string().max(2000).optional(),
-  astrologyTradition: z.string().max(100).optional(),
-  city: z.string().max(100).optional(),
-  state: z.string().max(100).optional(),
-  country: z.string().max(100).optional(),
-  timezone: z.string().max(50).optional(),
-  specializationIds: z.array(z.number().int().positive()).optional(),
-  languageIds: z.array(z.number().int().positive()).optional()
-});
-
 export const updateAstrologerProfileSchema = z.object({
   displayName: z.string().min(2).max(200).optional(),
   legalName: z.string().max(200).optional(),
@@ -126,7 +110,19 @@ export const adminReviewApplicationSchema = z.object({
 
 export const adminRequestChangesSchema = z.object({
   notes: z.string().min(5).max(1000),
+  actionRequiredTitle: z.string().min(2).max(120).optional(),
   actionRequiredFields: z.array(z.string().min(1)).min(1)
+});
+
+export const adminShortlistApplicationSchema = z.object({
+  notes: z.string().max(1000).optional(),
+  scheduledAt: z.string().datetime().optional(),
+  meetingUrl: z.string().url().max(500).optional(),
+  officialCallerNumbers: z.array(z.string().min(5).max(30)).max(5).optional()
+});
+
+export const adminEvaluateApplicationSchema = z.object({
+  notes: z.string().max(1000).optional()
 });
 
 export const adminApproveApplicationSchema = z.object({
@@ -136,7 +132,8 @@ export const adminApproveApplicationSchema = z.object({
 
 export const adminRejectApplicationSchema = z.object({
   reason: z.string().min(5).max(1000),
-  adminNotes: z.string().max(1000).optional()
+  adminNotes: z.string().max(1000).optional(),
+  reapplyEligibleAfter: z.string().datetime().optional()
 });
 
 export const adminSuspendAstrologerSchema = z.object({

@@ -3,8 +3,36 @@ import { prisma } from '../../config/database';
 
 export class AstrologerAuthRepository {
   /**
-   * Finds an astrologer record (with linked user & roles) by candidate mobile number formats.
-   * Strictly queries via astrologers table so customer-only users can never match.
+   * Finds an existing common user record by candidate mobile number formats.
+   */
+  async findUserByMobileCandidates(
+    mobileCandidates: string[],
+    tx: Prisma.TransactionClient = prisma
+  ) {
+    return tx.users.findFirst({
+      where: {
+        mobile_no: { in: mobileCandidates },
+      },
+      include: {
+        user_roles: {
+          orderBy: { user_role_id: 'asc' },
+          include: { roles: true },
+        },
+        astrologers_astrologers_user_idTousers: {
+          include: {
+            astrologer_interviews: {
+              orderBy: { created_at: 'desc' },
+              take: 1,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  /**
+   * Finds an astrologer record (with linked user, roles & latest interview) by candidate mobile number formats.
+   * Strictly queries via astrologers table so customer-only users can never match login directly.
    */
   async findAstrologerByMobileCandidates(
     mobileCandidates: string[],
@@ -17,6 +45,10 @@ export class AstrologerAuthRepository {
         },
       },
       include: {
+        astrologer_interviews: {
+          orderBy: { created_at: 'desc' },
+          take: 1,
+        },
         users_astrologers_user_idTousers: {
           select: {
             user_id: true,
@@ -38,7 +70,7 @@ export class AstrologerAuthRepository {
   }
 
   /**
-   * Finds an astrologer record (with linked user & roles) by astrologer_id.
+   * Finds an astrologer record (with linked user, roles & latest interview) by astrologer_id.
    */
   async findAstrologerById(
     astrologerId: bigint,
@@ -47,6 +79,10 @@ export class AstrologerAuthRepository {
     return tx.astrologers.findUnique({
       where: { astrologer_id: astrologerId },
       include: {
+        astrologer_interviews: {
+          orderBy: { created_at: 'desc' },
+          take: 1,
+        },
         users_astrologers_user_idTousers: {
           select: {
             user_id: true,

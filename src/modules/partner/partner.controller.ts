@@ -48,6 +48,15 @@ export const partnerController = {
     }
   },
 
+  async reapplyApplication(req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await partnerService.reapplyApplication(req.user!.userId);
+      res.status(200).json(createSuccessResponse(data, 'Application reopened for re-application', req.traceId));
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async requestInterviewReschedule(req: Request, res: Response, next: NextFunction) {
     try {
       const data = await partnerService.requestInterviewReschedule(req.user!.userId, req.body);

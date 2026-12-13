@@ -34,7 +34,7 @@ export async function requirePricingMaker(
       return;
     }
 
-    if (astro.onboarding_status !== 'APPROVED') {
+    if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
       next(
         new ForbiddenError(
           'Only approved astrologers can submit service offer pricing',

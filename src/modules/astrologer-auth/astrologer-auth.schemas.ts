@@ -18,6 +18,16 @@ const deviceTypeField = z
   .or(z.string().trim().min(1).max(20).transform((v) => v.toUpperCase()))
   .optional();
 
+export const astrologerRegisterSchema = z.object({
+  mobileNumber: mobileNumberField,
+  countryCode: countryCodeField,
+  fullName: z.string().trim().min(1).max(200).optional(),
+  displayName: z.string().trim().min(1).max(200).optional(),
+  deviceId: z.string().trim().min(1).max(255).optional(),
+  deviceType: deviceTypeField,
+  fcmToken: z.string().trim().min(1).max(512).optional(),
+});
+
 export const astrologerLoginSchema = z.object({
   mobileNumber: mobileNumberField,
   countryCode: countryCodeField,

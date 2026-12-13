@@ -41,7 +41,7 @@ export class PresenceService {
       throw new ForbiddenError('Astrologer user account is not active', 'ACCOUNT_INACTIVE');
     }
 
-    if (astro.onboarding_status !== 'APPROVED') {
+    if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
       throw new ForbiddenError(
         'Only approved astrologers can manage live presence',
         'ASTROLOGER_NOT_APPROVED'
@@ -574,7 +574,7 @@ export class PresenceService {
     const astro = await prisma.astrologers.findFirst({
       where: {
         astrologer_id: astrologerId,
-        onboarding_status: 'APPROVED'
+        onboarding_status: { in: ['APPROVED', 'SELECTED'] }
       },
       select: {
         astrologer_id: true,
@@ -931,7 +931,7 @@ export class PresenceService {
       include: { astrologer_presence: true }
     });
 
-    if (!astro || astro.onboarding_status !== 'APPROVED') {
+    if (!astro || (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED')) {
       throw new NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
     }
 

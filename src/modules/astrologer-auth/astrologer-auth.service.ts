@@ -20,14 +20,21 @@ import { maskPhoneNumber, normalizePhoneNumber } from '../../common/utils/phone'
 import { getSmsProvider } from '../../integrations/sms/sms.factory';
 import { auditService } from '../audit/audit.service';
 import { astrologerAuthRepository } from './astrologer-auth.repository';
-import { assertAstrologerEligible } from './astrologer-eligibility';
+import {
+  assertAccountCanAuthenticate,
+  computeAstrologerPermissions,
+  normalizeApplicationStatus,
+} from './astrologer-eligibility';
 import {
   ASTROLOGER_AUTH_ERROR_CODES,
   AstrologerAuthTokenResponse,
   AstrologerJwtPayload,
   AstrologerLoginInput,
   AstrologerLoginOtpResponse,
+  AstrologerOnboardingSummaryDto,
+  AstrologerPermissionsDto,
   AstrologerProfileDto,
+  AstrologerRegisterInput,
   AstrologerResendOtpInput,
   AstrologerVerifyOtpInput,
 } from './astrologer-auth.types';
@@ -37,12 +44,14 @@ export interface RequestMeta {
   userAgent?: string;
 }
 
+function generateApplicationToken(): string {
+  const num = crypto.randomInt(100000, 1000000);
+  return `#AP-${num}`;
+}
+
 export class AstrologerAuthService {
   private smsProvider = getSmsProvider();
 
-  /**
-   * Parses TTL string (e.g. '15m', '1h', '900') into seconds.
-   */
   public getAccessTokenTtlSeconds(): number {
     const raw = (env.ASTROLOGER_JWT_ACCESS_TOKEN_TTL || '15m').trim().toLowerCase();
     const match = /^(\d+)(s|m|h|d)?$/.exec(raw);
@@ -56,19 +65,26 @@ export class AstrologerAuthService {
   }
 
   /**
-   * Signs an astrologer-scoped JWT access token (distinct from customer JWTs via typ = 'ASTROLOGER_ACCESS').
+   * Signs an astrologer-scoped JWT access token containing server-controlled claims.
    */
   public generateAccessToken(
     userId: bigint,
     astrologerId: bigint,
-    sessionId: string
+    sessionId: string,
+    roles: string[] = ['ASTROLOGER']
   ): string {
+    const effectiveRoles = roles.includes('ASTROLOGER')
+      ? roles
+      : ['ASTROLOGER', ...roles];
+
     const payload: AstrologerJwtPayload = {
       sub: userId.toString(),
       astrologerId: astrologerId.toString(),
       sid: sessionId,
       typ: 'ASTROLOGER_ACCESS',
       role: 'ASTROLOGER',
+      roles: effectiveRoles,
+      tokenVersion: 1,
       jti: uuidv4(),
     };
 
@@ -81,7 +97,7 @@ export class AstrologerAuthService {
   }
 
   /**
-   * Verifies an astrologer JWT access token and ensures it cannot be confused with a customer token.
+   * Verifies an astrologer JWT access token and ensures strict isolation from customer/admin tokens.
    */
   public verifyAccessToken(token: string): AstrologerJwtPayload {
     try {
@@ -128,11 +144,6 @@ export class AstrologerAuthService {
     return `${salt}:${digest}`;
   }
 
-  /**
-   * Constant-time cryptographic verification against stored "salt:hmac_sha256" digest.
-   * In non-production environments with USE_SAMPLE_OTP enabled, also accepts DEV_SAMPLE_OTP (1234),
-   * matching customer OTP verification behavior.
-   */
   private verifySaltedOtpHash(candidateOtp: string, storedHash: string): boolean {
     if (
       env.USE_SAMPLE_OTP &&
@@ -156,6 +167,7 @@ export class AstrologerAuthService {
 
   private buildPhoneCandidates(mobileNumber: string, countryCode: string): {
     e164: string;
+    countryCode: string;
     nationalNumber: string;
     candidates: string[];
   } {
@@ -169,52 +181,313 @@ export class AstrologerAuthService {
     );
     return {
       e164: normalized.e164,
+      countryCode: normalized.countryCode,
       nationalNumber: normalized.nationalNumber,
       candidates,
     };
   }
 
-  private mapAstrologerProfile(astro: {
-    astrologer_id: bigint;
-    user_id: bigint;
-    display_name: string;
-    legal_name: string | null;
-    profile_image: string | null;
-    onboarding_status: string | null;
-    is_verified: boolean | null;
-    is_online: boolean | null;
-    experience_years: number | null;
-    avg_rating: any;
-    total_consultations: number | null;
-    users_astrologers_user_idTousers: {
-      mobile_no: string;
-      email: string | null;
-      full_name: string | null;
-      profile_image: string | null;
+  private buildAuthContextPayload(astro: any): {
+    user: {
+      id: number;
+      mobileNumber: string;
+      roles: string[];
+      accountStatus: string;
     };
-  }): AstrologerProfileDto {
-    const user = astro.users_astrologers_user_idTousers;
-    return {
+    profile: AstrologerProfileDto;
+    onboarding: AstrologerOnboardingSummaryDto;
+    permissions: AstrologerPermissionsDto;
+  } {
+    const u = astro.users_astrologers_user_idTousers;
+    const accountStatus = u.status || (u.is_active ? 'ACTIVE' : 'INACTIVE');
+    const applicationStatus = normalizeApplicationStatus(
+      astro.onboarding_status,
+      u.status,
+      u.is_active
+    );
+    const permissions = computeAstrologerPermissions({
+      onboardingStatus: astro.onboarding_status,
+      userStatus: u.status,
+      userIsActive: u.is_active,
+      isVerified: astro.is_verified,
+      reapplyEligibleAfter: astro.reapply_eligible_after,
+    });
+
+    const userRoles = (u.user_roles || [])
+      .map((ur: any) => ur.roles?.role_name)
+      .filter((r: any): r is string => Boolean(r));
+    const effectiveRoles = userRoles.includes('ASTROLOGER')
+      ? userRoles
+      : ['ASTROLOGER', ...userRoles];
+
+    const latestInterview = astro.astrologer_interviews?.[0] ?? null;
+
+    const profile: AstrologerProfileDto = {
       id: Number(astro.astrologer_id),
       userId: Number(astro.user_id),
-      fullName: astro.display_name || astro.legal_name || user.full_name || 'Astrologer',
+      fullName: astro.display_name || astro.legal_name || u.full_name || 'Astrologer',
       displayName: astro.display_name,
-      mobileNumber: user.mobile_no,
-      email: user.email || null,
-      profileImage: astro.profile_image || user.profile_image || null,
+      mobileNumber: u.mobile_no,
+      email: u.email || null,
+      profileImage: astro.profile_image || u.profile_image || null,
       approvalStatus: astro.onboarding_status || 'DRAFT',
+      applicationStatus,
       isVerified: Boolean(astro.is_verified),
       isOnline: Boolean(astro.is_online),
       experienceYears: astro.experience_years ?? 0,
       avgRating: astro.avg_rating ? Number(astro.avg_rating) : 0,
       totalConsultations: astro.total_consultations ?? 0,
     };
+
+    const onboarding: AstrologerOnboardingSummaryDto = {
+      applicationId: Number(astro.astrologer_id),
+      applicationToken: astro.application_token ?? null,
+      applicationStatus,
+      rawStatus: astro.onboarding_status || 'DRAFT',
+      draftStep: astro.draft_step ?? 1,
+      adminRemarks: astro.admin_notes ?? null,
+      rejectionReason: astro.rejection_reason ?? null,
+      reapplyEligibleAfter: astro.reapply_eligible_after ?? null,
+      submittedAt: astro.submitted_at ?? null,
+      reviewedAt: astro.reviewed_at ?? null,
+      actionRequired:
+        applicationStatus === 'ACTION_REQUIRED'
+          ? {
+              title: astro.action_required_title ?? 'Action Required',
+              message:
+                astro.admin_notes ||
+                astro.rejection_reason ||
+                'Please update the requested details and resubmit.',
+              fields: astro.action_required_fields ?? [],
+            }
+          : null,
+      interview: latestInterview
+        ? {
+            interviewId: latestInterview.interview_id,
+            status: latestInterview.status,
+            scheduledAt: latestInterview.scheduled_at,
+            meetingUrl: latestInterview.meeting_url ?? null,
+            officialCallerNumbers: latestInterview.official_caller_nos ?? [],
+            shortlistedAt: latestInterview.shortlisted_at ?? null,
+            completedAt: latestInterview.completed_at ?? null,
+          }
+        : null,
+    };
+
+    return {
+      user: {
+        id: Number(u.user_id),
+        mobileNumber: u.mobile_no,
+        roles: effectiveRoles,
+        accountStatus,
+      },
+      profile,
+      onboarding,
+      permissions,
+    };
   }
 
   /**
-   * A. POST /api/v1/astrologer/auth/login
-   * Validates mobile number, astrologer existence, completed onboarding, and APPROVED status,
-   * then generates and dispatches a securely hashed OTP.
+   * A. POST /api/v1/astrologer/auth/register
+   * Creates or reuses common user identity, assigns ASTROLOGER role (multi-role safe),
+   * creates initial DRAFT astrologer profile + application token (preventing duplicates),
+   * and sends a 4-digit verification OTP.
+   */
+  async register(
+    input: AstrologerRegisterInput,
+    meta: RequestMeta = {}
+  ): Promise<AstrologerLoginOtpResponse> {
+    const phone = this.buildPhoneCandidates(input.mobileNumber, input.countryCode);
+    const otpLength = env.ASTROLOGER_OTP_LENGTH || 4;
+    const expirySeconds = env.ASTROLOGER_OTP_EXPIRY_SECONDS || 300;
+    const cooldownSeconds = env.ASTROLOGER_OTP_RESEND_COOLDOWN_SECONDS || 60;
+    const rawOtp = generateOtp(otpLength);
+    const otpHash = this.formatSaltedOtpHash(rawOtp);
+    const expiresAt = new Date(Date.now() + expirySeconds * 1000);
+
+    const { user, astro, isNewRegistration } = await prisma.$transaction(async (tx) => {
+      let existingUser = await astrologerAuthRepository.findUserByMobileCandidates(
+        phone.candidates,
+        tx
+      );
+
+      if (existingUser) {
+        assertAccountCanAuthenticate({
+          userStatus: existingUser.status,
+          onboardingStatus: existingUser.astrologers_astrologers_user_idTousers?.onboarding_status,
+        });
+      } else {
+        existingUser = await tx.users.create({
+          data: {
+            mobile_no: phone.e164,
+            country_code: phone.countryCode,
+            full_name: input.fullName || input.displayName || null,
+            is_mobile_verified: false,
+            status: 'ACTIVE',
+            is_active: true,
+          },
+          include: {
+            user_roles: {
+              orderBy: { user_role_id: 'asc' },
+              include: { roles: true },
+            },
+            astrologers_astrologers_user_idTousers: {
+              include: {
+                astrologer_interviews: {
+                  orderBy: { created_at: 'desc' },
+                  take: 1,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      // Ensure ASTROLOGER role (role_id = 2) is linked without removing existing roles (e.g. CUSTOMER)
+      const hasAstroRole = existingUser.user_roles.some((ur) => ur.role_id === 2);
+      if (!hasAstroRole) {
+        await tx.user_roles.create({
+          data: {
+            user_id: existingUser.user_id,
+            role_id: 2,
+          },
+        });
+      }
+
+      // Reuse existing astrologer profile if present, or create initial DRAFT profile
+      let astroRecord = existingUser.astrologers_astrologers_user_idTousers;
+      let createdNewProfile = false;
+
+      if (!astroRecord) {
+        createdNewProfile = true;
+        const appToken = generateApplicationToken();
+        const created = await tx.astrologers.create({
+          data: {
+            user_id: existingUser.user_id,
+            display_name:
+              input.displayName || input.fullName || existingUser.full_name || 'Astrologer',
+            legal_name: input.fullName || existingUser.full_name || null,
+            onboarding_status: 'DRAFT',
+            draft_step: 1,
+            application_token: appToken,
+            is_verified: false,
+            is_online: false,
+          },
+          include: {
+            astrologer_interviews: {
+              orderBy: { created_at: 'desc' },
+              take: 1,
+            },
+          },
+        });
+
+        await tx.astrologer_status_history.create({
+          data: {
+            astrologer_id: created.astrologer_id,
+            from_status: null,
+            to_status: 'DRAFT',
+            actor_id: existingUser.user_id,
+            actor_role: 'ASTROLOGER',
+            reason: 'Astrologer registered and initial DRAFT application created',
+          },
+        });
+
+        astroRecord = created;
+      } else if (!astroRecord.application_token) {
+        // Ensure existing draft/profile always has an application token
+        astroRecord = await tx.astrologers.update({
+          where: { astrologer_id: astroRecord.astrologer_id },
+          data: { application_token: generateApplicationToken() },
+          include: {
+            astrologer_interviews: {
+              orderBy: { created_at: 'desc' },
+              take: 1,
+            },
+          },
+        });
+      }
+
+      await astrologerAuthRepository.revokeActiveOtps(astroRecord.astrologer_id, tx);
+      await astrologerAuthRepository.createOtp(
+        {
+          astrologerId: astroRecord.astrologer_id,
+          mobileNumber: phone.e164,
+          otpHash,
+          expiresAt,
+          resendCount: 0,
+          deviceId: input.deviceId,
+          deviceType: input.deviceType,
+          fcmToken: input.fcmToken,
+        },
+        tx
+      );
+
+      return {
+        user: existingUser,
+        astro: astroRecord,
+        isNewRegistration: createdNewProfile,
+      };
+    });
+
+    try {
+      await this.smsProvider.sendOtp(
+        phone.e164,
+        rawOtp,
+        `Your DharmaDarshan Astrologer verification OTP is ${rawOtp}. Valid for ${Math.ceil(expirySeconds / 60)} minutes. Do not share this code.`
+      );
+      await auditService.log({
+        userId: user.user_id,
+        phoneNumber: phone.e164,
+        eventType: 'ASTROLOGER_REGISTER_OTP_SENT',
+        ipAddress: meta.ipAddress,
+        deviceId: input.deviceId,
+        status: 'SUCCESS',
+      });
+    } catch {
+      await auditService.log({
+        userId: user.user_id,
+        phoneNumber: phone.e164,
+        eventType: 'ASTROLOGER_OTP_DELIVERY_FAILED',
+        ipAddress: meta.ipAddress,
+        deviceId: input.deviceId,
+        status: 'FAILED',
+        failureReason: 'SMS_DELIVERY_FAILED',
+      });
+      if (env.NODE_ENV === 'production') {
+        throw new BadRequestError(
+          'Failed to deliver OTP SMS. Please try again.',
+          'SMS_DELIVERY_FAILED'
+        );
+      }
+    }
+
+    const applicationStatus = normalizeApplicationStatus(
+      astro.onboarding_status,
+      user.status,
+      user.is_active
+    );
+
+    return {
+      isNewRegistration,
+      maskedPhoneNumber: maskPhoneNumber(phone.e164),
+      otpLength,
+      expiresIn: expirySeconds,
+      resendAfter: cooldownSeconds,
+      applicationStatus,
+      applicationToken: astro.application_token ?? null,
+      ...(env.USE_SAMPLE_OTP &&
+        env.NODE_ENV !== 'production' && {
+          sampleOtp: env.DEV_SAMPLE_OTP || rawOtp,
+        }),
+    };
+  }
+
+  /**
+   * B. POST /api/v1/astrologer/auth/login
+   * Works for ALL registered astrologers (DRAFT, SUBMITTED, UNDER_REVIEW, ACTION_REQUIRED,
+   * PROFILE_SHORTLISTED, UNDER_EVALUATION, SELECTED/APPROVED, REJECTED, and restricted SUSPENDED).
+   * Admin approval is NOT required to log in and track application status.
+   * Strictly rejects unregistered mobile numbers, customer-only users, and BLOCKED/DELETED accounts.
    */
   async initiateLogin(
     input: AstrologerLoginInput,
@@ -243,12 +516,11 @@ export class AstrologerAuthService {
 
     const user = astro.users_astrologers_user_idTousers;
 
-    // Enforce strict eligibility rules before sending OTP
+    // Only BLOCKED / DELETED accounts are barred from authenticating
     try {
-      assertAstrologerEligible({
-        onboardingStatus: astro.onboarding_status,
+      assertAccountCanAuthenticate({
         userStatus: user.status,
-        userIsActive: user.is_active,
+        onboardingStatus: astro.onboarding_status,
       });
     } catch (err: any) {
       await auditService.log({
@@ -258,7 +530,7 @@ export class AstrologerAuthService {
         ipAddress: meta.ipAddress,
         deviceId: input.deviceId,
         status: 'FAILED',
-        failureReason: err?.errorCode || 'INELIGIBLE',
+        failureReason: err?.errorCode || 'ACCOUNT_BLOCKED',
       });
       throw err;
     }
@@ -302,7 +574,7 @@ export class AstrologerAuthService {
         deviceId: input.deviceId,
         status: 'SUCCESS',
       });
-    } catch (err: any) {
+    } catch {
       await auditService.log({
         userId: user.user_id,
         phoneNumber: phone.e164,
@@ -320,11 +592,19 @@ export class AstrologerAuthService {
       }
     }
 
+    const applicationStatus = normalizeApplicationStatus(
+      astro.onboarding_status,
+      user.status,
+      user.is_active
+    );
+
     return {
       maskedPhoneNumber: maskPhoneNumber(phone.e164),
       otpLength,
       expiresIn: expirySeconds,
       resendAfter: cooldownSeconds,
+      applicationStatus,
+      applicationToken: astro.application_token ?? null,
       ...(env.USE_SAMPLE_OTP &&
         env.NODE_ENV !== 'production' && {
           sampleOtp: env.DEV_SAMPLE_OTP || rawOtp,
@@ -333,9 +613,9 @@ export class AstrologerAuthService {
   }
 
   /**
-   * B. POST /api/v1/astrologer/auth/verify-otp
-   * Validates OTP, expiry, attempt limits, re-checks approval status,
-   * creates astrologer_sessions record, and returns tokens + profile.
+   * C. POST /api/v1/astrologer/auth/verify-otp
+   * Verifies OTP, marks mobile verified, creates astrologer session, and returns
+   * standardized Section 7 payload (tokens + user + profile + onboarding + permissions).
    */
   async verifyOtp(
     input: AstrologerVerifyOtpInput,
@@ -356,11 +636,9 @@ export class AstrologerAuthService {
 
     const user = astro.users_astrologers_user_idTousers;
 
-    // Re-validate eligibility before verifying OTP
-    assertAstrologerEligible({
-      onboardingStatus: astro.onboarding_status,
+    assertAccountCanAuthenticate({
       userStatus: user.status,
-      userIsActive: user.is_active,
+      onboardingStatus: astro.onboarding_status,
     });
 
     const latestOtp = await astrologerAuthRepository.findLatestActiveOtpForAstrologer(
@@ -440,10 +718,14 @@ export class AstrologerAuthService {
     const sessionExpiresAt = new Date(Date.now() + refreshTtlDays * 24 * 60 * 60 * 1000);
 
     const session = await prisma.$transaction(async (tx) => {
-      // Mark OTP verified so it cannot be replayed
       await astrologerAuthRepository.markOtpVerified(latestOtp.id, tx);
 
-      // Replace prior active session on the SAME device while allowing multi-device login across distinct deviceIds
+      // Mark mobile as verified on the common users record
+      await tx.users.update({
+        where: { user_id: user.user_id },
+        data: { is_mobile_verified: true, updated_on: new Date() },
+      });
+
       if (resolvedDeviceId) {
         await astrologerAuthRepository.revokeDeviceSessions(
           astro.astrologer_id,
@@ -452,7 +734,6 @@ export class AstrologerAuthService {
         );
       }
 
-      // Ensure ASTROLOGER role (role_id = 2) is explicitly present in user_roles
       const existingAstroRole = await tx.user_roles.findFirst({
         where: { user_id: user.user_id, role_id: 2 },
       });
@@ -476,19 +757,16 @@ export class AstrologerAuthService {
         tx
       );
 
-      // Sync device / FCM token into existing user_devices table if fcmToken provided
       if (resolvedFcmToken) {
-        await tx.user_devices.updateMany({
-          where: {
-            user_id: user.user_id,
-            device_token: resolvedFcmToken,
-          },
-          data: { is_active: true, login_time: new Date() },
-        });
         const existingDevice = await tx.user_devices.findFirst({
           where: { user_id: user.user_id, device_token: resolvedFcmToken },
         });
-        if (!existingDevice) {
+        if (existingDevice) {
+          await tx.user_devices.update({
+            where: { device_id: existingDevice.device_id },
+            data: { is_active: true, login_time: new Date() },
+          });
+        } else {
           await tx.user_devices.create({
             data: {
               user_id: user.user_id,
@@ -515,10 +793,12 @@ export class AstrologerAuthService {
       return createdSession;
     });
 
+    const authContext = this.buildAuthContextPayload(astro);
     const accessToken = this.generateAccessToken(
       user.user_id,
       astro.astrologer_id,
-      session.id
+      session.id,
+      authContext.user.roles
     );
 
     return {
@@ -526,13 +806,13 @@ export class AstrologerAuthService {
       refreshToken: rawRefreshToken,
       tokenType: 'Bearer',
       expiresIn: this.getAccessTokenTtlSeconds(),
-      astrologer: this.mapAstrologerProfile(astro),
+      ...authContext,
+      astrologer: authContext.profile,
     };
   }
 
   /**
-   * C. POST /api/v1/astrologer/auth/resend-otp
-   * Re-checks eligibility, enforces cooldown & max resends, invalidates previous OTP, and issues a fresh OTP.
+   * D. POST /api/v1/astrologer/auth/resend-otp
    */
   async resendOtp(
     input: AstrologerResendOtpInput,
@@ -553,10 +833,9 @@ export class AstrologerAuthService {
 
     const user = astro.users_astrologers_user_idTousers;
 
-    assertAstrologerEligible({
-      onboardingStatus: astro.onboarding_status,
+    assertAccountCanAuthenticate({
       userStatus: user.status,
-      userIsActive: user.is_active,
+      onboardingStatus: astro.onboarding_status,
     });
 
     const latestOtp = await astrologerAuthRepository.findLatestOtpForAstrologer(
@@ -600,7 +879,6 @@ export class AstrologerAuthService {
     const expiresAt = new Date(now.getTime() + expirySeconds * 1000);
 
     await prisma.$transaction(async (tx) => {
-      // Invalidate all previous unverified OTPs
       await astrologerAuthRepository.revokeActiveOtps(astro.astrologer_id, tx);
 
       await astrologerAuthRepository.createOtp(
@@ -664,9 +942,7 @@ export class AstrologerAuthService {
   }
 
   /**
-   * D. POST /api/v1/astrologer/auth/refresh-token
-   * Validates refresh token, checks revocation/reuse & expiration, re-verifies astrologer approval status,
-   * rotates refresh token atomically, and issues a fresh access token.
+   * E. POST /api/v1/astrologer/auth/refresh-token
    */
   async refreshToken(
     rawRefreshToken: string,
@@ -682,7 +958,6 @@ export class AstrologerAuthService {
       );
     }
 
-    // Reuse / revocation detection
     if (session.revoked_at !== null) {
       await astrologerAuthRepository.revokeAllSessionsForAstrologer(session.astrologer_id);
       await auditService.log({
@@ -717,12 +992,11 @@ export class AstrologerAuthService {
 
     const user = astro.users_astrologers_user_idTousers;
 
-    // Re-check approval & account status on every refresh
+    // Account-level block/delete check; pending/draft/selected/restricted suspended may refresh to read live status
     try {
-      assertAstrologerEligible({
-        onboardingStatus: astro.onboarding_status,
+      assertAccountCanAuthenticate({
         userStatus: user.status,
-        userIsActive: user.is_active,
+        onboardingStatus: astro.onboarding_status,
       });
     } catch (err) {
       await astrologerAuthRepository.revokeAllSessionsForAstrologer(astro.astrologer_id);
@@ -762,10 +1036,12 @@ export class AstrologerAuthService {
       );
     });
 
+    const authContext = this.buildAuthContextPayload(astro);
     const newAccessToken = this.generateAccessToken(
       user.user_id,
       astro.astrologer_id,
-      session.id
+      session.id,
+      authContext.user.roles
     );
 
     return {
@@ -773,13 +1049,13 @@ export class AstrologerAuthService {
       refreshToken: newRawRefreshToken,
       tokenType: 'Bearer',
       expiresIn: this.getAccessTokenTtlSeconds(),
-      astrologer: this.mapAstrologerProfile(astro),
+      ...authContext,
+      astrologer: authContext.profile,
     };
   }
 
   /**
-   * E. POST /api/v1/astrologer/auth/logout
-   * Revokes current astrologer session and clears device FCM token so it cannot be reused.
+   * F. POST /api/v1/astrologer/auth/logout
    */
   async logout(
     sessionId: string,
@@ -815,10 +1091,10 @@ export class AstrologerAuthService {
   }
 
   /**
-   * F. GET /api/v1/astrologer/auth/me
-   * Returns fresh astrologer profile and approval status after verifying eligibility.
+   * G. GET /api/v1/astrologer/auth/me
+   * Returns full live profile + onboarding status + server-controlled permissions.
    */
-  async getProfile(astrologerId: bigint): Promise<AstrologerProfileDto> {
+  async getProfile(astrologerId: bigint) {
     const astro = await astrologerAuthRepository.findAstrologerById(astrologerId);
     if (!astro) {
       throw new NotFoundError(
@@ -828,13 +1104,16 @@ export class AstrologerAuthService {
     }
 
     const user = astro.users_astrologers_user_idTousers;
-    assertAstrologerEligible({
-      onboardingStatus: astro.onboarding_status,
+    assertAccountCanAuthenticate({
       userStatus: user.status,
-      userIsActive: user.is_active,
+      onboardingStatus: astro.onboarding_status,
     });
 
-    return this.mapAstrologerProfile(astro);
+    const authContext = this.buildAuthContextPayload(astro);
+    return {
+      ...authContext.profile,
+      ...authContext,
+    };
   }
 }
 

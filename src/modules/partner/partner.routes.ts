@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { authenticate, authenticateAstrologer } from '../../common/middleware/auth.middleware';
+import {
+  authenticateAstrologer,
+  requireSelectedAstrologer,
+} from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import { partnerController } from './partner.controller';
 import {
@@ -17,7 +20,8 @@ const mastersRouter = Router();
 mastersRouter.get('/', partnerController.getMasters);
 
 const partnerRouter = Router();
-partnerRouter.use(authenticate);
+// Pre-approval & authenticated astrologer routes (allows DRAFT..SELECTED, REJECTED, SUSPENDED; blocks BLOCKED/DELETED)
+partnerRouter.use(authenticateAstrologer);
 
 // Bootstrap & Application Flow
 partnerRouter.get('/bootstrap', partnerController.getBootstrap);
@@ -28,6 +32,7 @@ partnerRouter.put(
 );
 partnerRouter.post('/application/submit', partnerController.submitApplication);
 partnerRouter.get('/application/status', partnerController.getApplicationStatus);
+partnerRouter.post('/application/reapply', partnerController.reapplyApplication);
 partnerRouter.post(
   '/interview/reschedule',
   validate({ body: interviewRescheduleSchema }),
@@ -51,9 +56,15 @@ partnerRouter.put(
 );
 partnerRouter.post('/application/final-submit', partnerController.submitFinalVerification);
 partnerRouter.post('/acknowledge-live', partnerController.acknowledgeLive);
+partnerRouter.get('/notifications', partnerController.listNotifications);
+partnerRouter.post(
+  '/support-tickets',
+  validate({ body: createSupportTicketSchema }),
+  partnerController.createSupportTicket
+);
 
-// Live Partner Dashboard, Earnings, Withdrawals, Kundli, Notifications & Support (Approved Astrologer Token Required)
-partnerRouter.use(authenticateAstrologer);
+// Live Partner Dashboard, Earnings, Withdrawals, Kundli & Calls (Strictly requires SELECTED/APPROVED + ACTIVE)
+partnerRouter.use(requireSelectedAstrologer);
 partnerRouter.get('/dashboard', partnerController.getDashboard);
 partnerRouter.get('/earnings', partnerController.getEarnings);
 partnerRouter.get('/withdrawals', partnerController.listWithdrawals);
@@ -63,12 +74,6 @@ partnerRouter.post(
   partnerController.createWithdrawal
 );
 partnerRouter.get('/chat/sessions/:sessionId/kundli', partnerController.getSessionKundli);
-partnerRouter.get('/notifications', partnerController.listNotifications);
-partnerRouter.post(
-  '/support-tickets',
-  validate({ body: createSupportTicketSchema }),
-  partnerController.createSupportTicket
-);
 
 // Phase 3: Agora RTC Token & Audio/Video Call Session Controls
 partnerRouter.post(

@@ -161,7 +161,8 @@ export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServ
 
       if (astro) {
         socket.astrologerId = astro.astrologer_id;
-        socket.astrologerApproved = astro.onboarding_status === 'APPROVED';
+        socket.astrologerApproved =
+          astro.onboarding_status === 'APPROVED' || astro.onboarding_status === 'SELECTED';
       }
 
       next();
