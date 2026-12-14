@@ -1,3 +1,4 @@
+import path from 'path';
 import express, { Express, Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -85,13 +86,14 @@ export function createApp(): Express {
   );
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '8mb',
       verify: (req: Request & { rawBody?: Buffer }, _res, buf) => {
         req.rawBody = buf;
       }
     })
   );
-  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+  app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')));
 
   // Request correlation / trace ID & gzip JSON response compression
   app.use(requestIdMiddleware);

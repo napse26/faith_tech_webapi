@@ -37,18 +37,6 @@ export class AdminAstrologerController {
     }
   }
 
-  async startReview(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const astrologerId = BigInt(req.params.astrologerId as string);
-      const result = await astrologerService.adminStartReview(astrologerId, req.user!.userId, req.body);
-      res.status(200).json(
-        createSuccessResponse(result, result.message, req.traceId)
-      );
-    } catch (error) {
-      next(error);
-    }
-  }
-
   async requestChanges(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const astrologerId = BigInt(req.params.astrologerId as string);
@@ -85,10 +73,34 @@ export class AdminAstrologerController {
     }
   }
 
+  async completeEvaluation(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminCompleteEvaluation(astrologerId, req.user!.userId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async approveApplication(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const astrologerId = BigInt(req.params.astrologerId as string);
       const result = await astrologerService.adminApproveApplication(astrologerId, req.user!.userId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async approveGoLive(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminApproveGoLive(astrologerId, req.user!.userId, req.body);
       res.status(200).json(
         createSuccessResponse(result, result.message, req.traceId)
       );

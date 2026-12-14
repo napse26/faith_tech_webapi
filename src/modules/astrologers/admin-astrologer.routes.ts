@@ -3,11 +3,11 @@ import { adminAstrologerController } from './admin-astrologer.controller';
 import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
-  adminReviewApplicationSchema,
   adminRequestChangesSchema,
   adminShortlistApplicationSchema,
   adminEvaluateApplicationSchema,
   adminApproveApplicationSchema,
+  adminApproveGoLiveSchema,
   adminRejectApplicationSchema,
   adminSuspendAstrologerSchema,
   adminVerifyDocumentSchema
@@ -25,11 +25,6 @@ router.get('/:astrologerId/audit-history', adminAstrologerController.getAuditHis
 
 // Status transitions & actions
 router.post(
-  '/:astrologerId/review',
-  validate({ body: adminReviewApplicationSchema }),
-  adminAstrologerController.startReview
-);
-router.post(
   '/:astrologerId/request-changes',
   validate({ body: adminRequestChangesSchema }),
   adminAstrologerController.requestChanges
@@ -45,9 +40,19 @@ router.post(
   adminAstrologerController.evaluateApplication
 );
 router.post(
+  '/:astrologerId/complete-evaluation',
+  validate({ body: adminEvaluateApplicationSchema }),
+  adminAstrologerController.completeEvaluation
+);
+router.post(
   '/:astrologerId/approve',
   validate({ body: adminApproveApplicationSchema }),
   adminAstrologerController.approveApplication
+);
+router.post(
+  '/:astrologerId/approve-go-live',
+  validate({ body: adminApproveGoLiveSchema }),
+  adminAstrologerController.approveGoLive
 );
 router.post(
   '/:astrologerId/reject',

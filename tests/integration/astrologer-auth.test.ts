@@ -171,7 +171,7 @@ describe('Common User Auth & Astrologer Onboarding Integration (/api/v1/astrolog
       expect(lockedDraft.status).toBe(403);
       expect(lockedDraft.body.errorCode).toBe('APPLICATION_LOCKED');
 
-      // 7. Live Application Status API returns 6-step timeline & token
+      // 7. Live Application Status API returns 5-step post-submission timeline (no Draft step; Submitted is COMPLETED)
       const statusRes = await request(app)
         .get('/api/v1/partner/application/status')
         .set('Authorization', `Bearer ${accessToken}`);
@@ -179,7 +179,10 @@ describe('Common User Auth & Astrologer Onboarding Integration (/api/v1/astrolog
       expect(statusRes.body.data.onboardingStatus).toBe('SUBMITTED');
       expect(statusRes.body.data.applicationToken).toBe(submitRes.body.data.applicationToken);
       expect(Array.isArray(statusRes.body.data.steps)).toBe(true);
-      expect(statusRes.body.data.steps.length).toBe(6);
+      expect(statusRes.body.data.steps.length).toBe(5);
+      expect(statusRes.body.data.steps[0].key).toBe('SUBMITTED');
+      expect(statusRes.body.data.steps[0].state).toBe('COMPLETED');
+      expect(statusRes.body.data.steps.some((s: { key: string }) => s.key === 'DRAFT')).toBe(false);
 
       // 8. Dashboard remains blocked with APPROVAL_PENDING
       const pendingDash = await request(app)

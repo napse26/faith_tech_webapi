@@ -104,7 +104,7 @@ export const uploadGalleryImageSchema = z.object({
 });
 
 // Admin Schemas
-export const adminReviewApplicationSchema = z.object({
+export const adminApproveGoLiveSchema = z.object({
   notes: z.string().max(1000).optional()
 });
 

@@ -3907,55 +3907,6 @@
         }
       }
     },
-    "/api/v1/admin/astrologers/{astrologerId}/review": {
-      "post": {
-        "tags": [
-          "Admin - Astrologer Lifecycle"
-        ],
-        "summary": "Mark application UNDER_REVIEW",
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "astrologerId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "notes": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Application marked UNDER_REVIEW",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/admin/astrologers/{astrologerId}/request-changes": {
       "post": {
         "tags": [
@@ -4132,6 +4083,56 @@
         }
       }
     },
+    "/api/v1/admin/astrologers/{astrologerId}/complete-evaluation": {
+      "post": {
+        "tags": [
+          "Admin - Astrologer Lifecycle"
+        ],
+        "summary": "Mark evaluation completed (moves application to Waiting for Approval)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "astrologerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "notes": {
+                    "type": "string",
+                    "example": "Evaluation passed, pending final selection approval."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Evaluation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/astrologers/{astrologerId}/approve": {
       "post": {
         "tags": [
@@ -4174,6 +4175,56 @@
         "responses": {
           "200": {
             "description": "Application approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/astrologers/{astrologerId}/approve-go-live": {
+      "post": {
+        "tags": [
+          "Admin - Astrologer Lifecycle"
+        ],
+        "summary": "Approve completed astrologer profile to Go Live (hides 48-hour waiting notice on Dashboard)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "astrologerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "notes": {
+                    "type": "string",
+                    "example": "Profile, KYC, and bank details verified. Approved to go Live."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Astrologer approved to go Live",
             "content": {
               "application/json": {
                 "schema": {
@@ -12839,6 +12890,12 @@
                   },
                   "upiId": {
                     "type": "string"
+                  },
+                  "cancelledChequeUrl": {
+                    "type": "string"
+                  },
+                  "cancelledChequeName": {
+                    "type": "string"
                   }
                 }
               }
@@ -12848,6 +12905,59 @@
         "responses": {
           "200": {
             "description": "KYC and bank details saved"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/kyc-bank/cancelled-cheque": {
+      "post": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Upload Cancelled Cheque Copy (Image or PDF, max 5MB)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "fileName",
+                  "mimeType",
+                  "fileBase64"
+                ],
+                "properties": {
+                  "fileName": {
+                    "type": "string",
+                    "example": "cancelled-cheque.jpg"
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "enum": [
+                      "image/jpeg",
+                      "image/jpg",
+                      "image/png",
+                      "image/webp",
+                      "application/pdf"
+                    ]
+                  },
+                  "fileBase64": {
+                    "type": "string",
+                    "description": "Base64-encoded image or PDF content"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancelled cheque copy uploaded and linked to KYC & documents"
           }
         }
       }
@@ -13208,6 +13318,60 @@
         "responses": {
           "200": {
             "description": "Interview marked completed; moved to evaluation pending"
+          }
+        }
+      }
+    },
+    "/api/v1/partner/profile": {
+      "put": {
+        "tags": [
+          "Astrologer Onboarding"
+        ],
+        "summary": "Update Partner Public Consumer Profile (Display Name, Bio, Top Specialties)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "displayName"
+                ],
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "example": "Acharya Amrendra"
+                  },
+                  "aboutMe": {
+                    "type": "string",
+                    "maxLength": 250,
+                    "example": "Vedic astrologer with 10+ years experience guiding devotees."
+                  },
+                  "topSpecialties": {
+                    "type": "array",
+                    "maxItems": 3,
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "Vedic",
+                      "Vastu",
+                      "Numerology"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Public profile saved successfully"
           }
         }
       }

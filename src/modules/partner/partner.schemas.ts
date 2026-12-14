@@ -26,6 +26,17 @@ export const savePartnerDraftSchema = z.object({
   dpdpConsentVersion: z.string().max(20).optional(),
 });
 
+export const updatePartnerPublicProfileSchema = z.object({
+  displayName: z.string().trim().min(2, 'Display name must be at least 2 characters').max(200),
+  aboutMe: z.string().trim().max(250, 'Short bio cannot exceed 250 characters').optional(),
+  topSpecialties: z.array(z.string().trim().min(1).max(60)).max(3).optional(),
+  profileImage: z.string().max(500).optional(),
+  instagramUrl: z.string().max(500).optional(),
+  youtubeUrl: z.string().max(500).optional(),
+  specializationNames: z.array(z.string().min(1)).optional(),
+  languageNames: z.array(z.string().min(1)).optional(),
+});
+
 export const consultationSettingsSchema = z.object({
   chatRate: z.number().min(0).max(10000).optional(),
   callRate: z.number().min(0).max(10000).optional(),
@@ -53,6 +64,14 @@ export const partnerKycBankSchema = z.object({
     .optional(),
   payoutMethod: z.enum(['BANK_TRANSFER', 'UPI']).optional(),
   upiId: z.string().max(100).optional(),
+  cancelledChequeUrl: z.string().max(500).optional(),
+  cancelledChequeName: z.string().max(200).optional(),
+});
+
+export const uploadCancelledChequeSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  mimeType: z.enum(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']),
+  fileBase64: z.string().min(16, 'Invalid file content'),
 });
 
 export const interviewRescheduleSchema = z.object({
@@ -86,8 +105,10 @@ export const callActionSchema = z.object({
 });
 
 export type SavePartnerDraftInput = z.infer<typeof savePartnerDraftSchema>;
+export type UpdatePartnerPublicProfileInput = z.infer<typeof updatePartnerPublicProfileSchema>;
 export type ConsultationSettingsInput = z.infer<typeof consultationSettingsSchema>;
 export type PartnerKycBankInput = z.infer<typeof partnerKycBankSchema>;
+export type UploadCancelledChequeInput = z.infer<typeof uploadCancelledChequeSchema>;
 export type InterviewRescheduleInput = z.infer<typeof interviewRescheduleSchema>;
 export type CreateWithdrawalInput = z.infer<typeof createWithdrawalSchema>;
 export type CreateSupportTicketInput = z.infer<typeof createSupportTicketSchema>;

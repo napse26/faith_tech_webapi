@@ -1392,49 +1392,6 @@ export class AstrologerService {
     return astro;
   }
 
-  async adminStartReview(astrologerId: bigint, adminUserId: bigint, dto: AdminReviewApplicationDto) {
-    const astro = await prisma.astrologers.findUnique({
-      where: { astrologer_id: astrologerId }
-    });
-
-    if (!astro) {
-      throw new NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
-    }
-
-    if (astro.onboarding_status !== 'SUBMITTED' && astro.onboarding_status !== 'ACTION_REQUIRED') {
-      throw new BadRequestError(`Cannot start review for status ${astro.onboarding_status}`, 'INVALID_STATUS');
-    }
-
-    await prisma.$transaction(async (tx) => {
-      await tx.astrologers.update({
-        where: { astrologer_id: astrologerId },
-        data: {
-          onboarding_status: 'UNDER_REVIEW',
-          reviewed_by: adminUserId,
-          admin_notes: dto.notes ?? astro.admin_notes,
-          updated_on: new Date()
-        }
-      });
-
-      await tx.astrologer_status_history.create({
-        data: {
-          astrologer_id: astrologerId,
-          from_status: astro.onboarding_status,
-          to_status: 'UNDER_REVIEW',
-          actor_id: adminUserId,
-          actor_role: 'ADMIN',
-          reason: dto.notes ?? 'Admin initiated application review'
-        }
-      });
-    });
-
-    return {
-      astrologerId,
-      status: 'UNDER_REVIEW',
-      message: 'Application is now marked as UNDER_REVIEW'
-    };
-  }
-
   async adminRequestChanges(astrologerId: bigint, adminUserId: bigint, dto: AdminRequestChangesDto) {
     const astro = await prisma.astrologers.findUnique({
       where: { astrologer_id: astrologerId }
@@ -1607,6 +1564,64 @@ export class AstrologerService {
     };
   }
 
+  async adminCompleteEvaluation(
+    astrologerId: bigint,
+    adminUserId: bigint,
+    dto: AdminEvaluateApplicationDto
+  ) {
+    const astro = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      include: {
+        astrologer_interviews: { orderBy: { created_at: 'desc' }, take: 1 }
+      }
+    });
+
+    if (!astro) {
+      throw new NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.astrologers.update({
+        where: { astrologer_id: astrologerId },
+        data: {
+          onboarding_status: 'EVALUATION_COMPLETED',
+          reviewed_by: adminUserId,
+          admin_notes: dto.notes ?? astro.admin_notes,
+          updated_on: new Date()
+        }
+      });
+
+      const latestInterview = astro.astrologer_interviews[0];
+      if (latestInterview) {
+        await tx.astrologer_interviews.update({
+          where: { interview_id: latestInterview.interview_id },
+          data: {
+            status: 'CLEARED',
+            completed_at: latestInterview.completed_at ?? new Date(),
+            updated_at: new Date()
+          }
+        });
+      }
+
+      await tx.astrologer_status_history.create({
+        data: {
+          astrologer_id: astrologerId,
+          from_status: astro.onboarding_status,
+          to_status: 'EVALUATION_COMPLETED',
+          actor_id: adminUserId,
+          actor_role: 'ADMIN',
+          reason: dto.notes ?? 'Evaluation completed; waiting for final selection approval'
+        }
+      });
+    });
+
+    return {
+      astrologerId,
+      status: 'EVALUATION_COMPLETED',
+      message: 'Evaluation completed; application is now waiting for approval'
+    };
+  }
+
   async adminApproveApplication(astrologerId: bigint, adminUserId: bigint, dto: AdminApproveApplicationDto) {
     const astro = await prisma.astrologers.findUnique({
       where: { astrologer_id: astrologerId }
@@ -1627,6 +1642,9 @@ export class AstrologerService {
           reviewed_at: new Date(),
           action_required_title: null,
           action_required_fields: [],
+          live_welcome_acknowledged: false,
+          go_live_approved: false,
+          go_live_approved_at: null,
           admin_notes: dto.notes ?? astro.admin_notes,
           commission_percentage: dto.commissionPercentage !== undefined ? dto.commissionPercentage : astro.commission_percentage,
           updated_on: new Date()
@@ -1666,7 +1684,73 @@ export class AstrologerService {
       astrologerId,
       status: 'SELECTED',
       isVerified: true,
+      goLiveApproved: false,
       message: 'Astrologer application selected and approved successfully'
+    };
+  }
+
+  async adminApproveGoLive(
+    astrologerId: bigint,
+    adminUserId: bigint,
+    dto: { notes?: string }
+  ) {
+    const astro = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      include: { astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } } }
+    });
+
+    if (!astro) {
+      throw new NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+    }
+
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      await tx.astrologers.update({
+        where: { astrologer_id: astrologerId },
+        data: {
+          onboarding_status: 'SELECTED',
+          is_verified: true,
+          live_welcome_acknowledged: true,
+          go_live_approved: true,
+          go_live_approved_at: now,
+          reviewed_by: adminUserId,
+          admin_notes: dto.notes ?? astro.admin_notes,
+          updated_on: now
+        }
+      });
+
+      const latestKyc = astro.astrologer_kyc[0];
+      if (latestKyc) {
+        await tx.astrologer_kyc.update({
+          where: { astrologer_kyc_id: latestKyc.astrologer_kyc_id },
+          data: {
+            verification_status: 'VERIFIED',
+            approved_by: adminUserId,
+            approved_on: now,
+            updated_on: now
+          }
+        });
+      }
+
+      await tx.astrologer_status_history.create({
+        data: {
+          astrologer_id: astrologerId,
+          from_status: astro.onboarding_status,
+          to_status: 'SELECTED',
+          actor_id: adminUserId,
+          actor_role: 'ADMIN',
+          reason: dto.notes ?? 'Admin approved completed profile to go Live'
+        }
+      });
+    });
+
+    return {
+      astrologerId,
+      status: 'SELECTED',
+      isVerified: true,
+      goLiveApproved: true,
+      goLiveApprovedAt: now,
+      message: 'Astrologer approved to go Live on the platform'
     };
   }
 

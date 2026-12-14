@@ -14,6 +14,8 @@ import {
   partnerKycBankSchema,
   rtcTokenRequestSchema,
   savePartnerDraftSchema,
+  updatePartnerPublicProfileSchema,
+  uploadCancelledChequeSchema,
 } from './partner.schemas';
 
 const mastersRouter = Router();
@@ -40,7 +42,12 @@ partnerRouter.post(
 );
 partnerRouter.post('/interview/complete', partnerController.markInterviewCompleted);
 
-// Post-Interview Consultation Settings (Chat, Audio, Video + Direct Rates)
+// Post-Interview & Post-Selection Public Profile + Consultation Settings (Chat, Audio, Video + Direct Rates)
+partnerRouter.put(
+  '/profile',
+  validate({ body: updatePartnerPublicProfileSchema }),
+  partnerController.updatePublicProfile
+);
 partnerRouter.get('/consultation-settings', partnerController.getConsultationSettings);
 partnerRouter.put(
   '/consultation-settings',
@@ -53,6 +60,11 @@ partnerRouter.put(
   '/kyc-bank',
   validate({ body: partnerKycBankSchema }),
   partnerController.updateKycAndBank
+);
+partnerRouter.post(
+  '/kyc-bank/cancelled-cheque',
+  validate({ body: uploadCancelledChequeSchema }),
+  partnerController.uploadCancelledCheque
 );
 partnerRouter.post('/application/final-submit', partnerController.submitFinalVerification);
 partnerRouter.post('/acknowledge-live', partnerController.acknowledgeLive);

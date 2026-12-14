@@ -30,6 +30,15 @@ export const partnerController = {
     }
   },
 
+  async updatePublicProfile(req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await partnerService.updatePublicProfile(req.user!.userId, req.body);
+      res.status(200).json(createSuccessResponse(data, 'Public profile saved successfully', req.traceId));
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async submitApplication(req: Request, res: Response, next: NextFunction) {
     try {
       const data = await partnerService.submitApplication(req.user!.userId);
@@ -97,6 +106,15 @@ export const partnerController = {
     try {
       const data = await partnerService.updateKycAndBank(req.user!.userId, req.body);
       res.status(200).json(createSuccessResponse(data, 'KYC & bank details saved', req.traceId));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async uploadCancelledCheque(req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await partnerService.uploadCancelledCheque(req.user!.userId, req.body);
+      res.status(200).json(createSuccessResponse(data, 'Cancelled cheque copy uploaded successfully', req.traceId));
     } catch (err) {
       next(err);
     }
