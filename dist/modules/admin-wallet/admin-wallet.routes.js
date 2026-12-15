@@ -7,7 +7,7 @@ const auth_middleware_1 = require("../../common/middleware/auth.middleware");
 const validate_1 = require("../../common/middleware/validate");
 const wallet_schemas_1 = require("../wallet/wallet.schemas");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'));
 // 1. Wallets Search & Customer Management
 router.get('/wallets', admin_wallet_controller_1.adminWalletController.getWallets);
 router.get('/wallets/:userId', admin_wallet_controller_1.adminWalletController.getWalletDetails);

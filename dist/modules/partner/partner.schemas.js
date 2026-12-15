@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.callActionSchema = exports.rtcTokenRequestSchema = exports.createSupportTicketSchema = exports.createWithdrawalSchema = exports.interviewRescheduleSchema = exports.partnerKycBankSchema = exports.consultationSettingsSchema = exports.savePartnerDraftSchema = void 0;
+exports.callActionSchema = exports.rtcTokenRequestSchema = exports.createSupportTicketSchema = exports.createWithdrawalSchema = exports.interviewRescheduleSchema = exports.uploadCancelledChequeSchema = exports.partnerKycBankSchema = exports.consultationSettingsSchema = exports.updatePartnerPublicProfileSchema = exports.savePartnerDraftSchema = void 0;
 const zod_1 = require("zod");
 exports.savePartnerDraftSchema = zod_1.z.object({
     draftStep: zod_1.z.number().int().min(1).max(5).optional(),
@@ -26,6 +26,16 @@ exports.savePartnerDraftSchema = zod_1.z.object({
     languageNames: zod_1.z.array(zod_1.z.string().min(1)).optional(),
     termsAccepted: zod_1.z.boolean().optional(),
     dpdpConsentVersion: zod_1.z.string().max(20).optional(),
+});
+exports.updatePartnerPublicProfileSchema = zod_1.z.object({
+    displayName: zod_1.z.string().trim().min(2, 'Display name must be at least 2 characters').max(200),
+    aboutMe: zod_1.z.string().trim().max(250, 'Short bio cannot exceed 250 characters').optional(),
+    topSpecialties: zod_1.z.array(zod_1.z.string().trim().min(1).max(60)).max(3).optional(),
+    profileImage: zod_1.z.string().max(500).optional(),
+    instagramUrl: zod_1.z.string().max(500).optional(),
+    youtubeUrl: zod_1.z.string().max(500).optional(),
+    specializationNames: zod_1.z.array(zod_1.z.string().min(1)).optional(),
+    languageNames: zod_1.z.array(zod_1.z.string().min(1)).optional(),
 });
 exports.consultationSettingsSchema = zod_1.z.object({
     chatRate: zod_1.z.number().min(0).max(10000).optional(),
@@ -53,6 +63,13 @@ exports.partnerKycBankSchema = zod_1.z.object({
         .optional(),
     payoutMethod: zod_1.z.enum(['BANK_TRANSFER', 'UPI']).optional(),
     upiId: zod_1.z.string().max(100).optional(),
+    cancelledChequeUrl: zod_1.z.string().max(500).optional(),
+    cancelledChequeName: zod_1.z.string().max(200).optional(),
+});
+exports.uploadCancelledChequeSchema = zod_1.z.object({
+    fileName: zod_1.z.string().trim().min(1).max(200),
+    mimeType: zod_1.z.enum(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']),
+    fileBase64: zod_1.z.string().min(16, 'Invalid file content'),
 });
 exports.interviewRescheduleSchema = zod_1.z.object({
     reason: zod_1.z.string().min(3).max(500),

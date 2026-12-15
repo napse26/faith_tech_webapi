@@ -23,7 +23,7 @@ async function requirePricingMaker(req, _res, next) {
             next(new app_error_1.ForbiddenError('Only registered astrologers can manage or submit service pricing requests', 'NOT_AN_ASTROLOGER'));
             return;
         }
-        if (astro.onboarding_status !== 'APPROVED') {
+        if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
             next(new app_error_1.ForbiddenError('Only approved astrologers can submit service offer pricing', 'ASTROLOGER_NOT_APPROVED'));
             return;
         }

@@ -9,7 +9,7 @@ const user_schemas_1 = require("./user.schemas");
 const rate_limiter_1 = require("../../common/middleware/rate-limiter");
 const router = (0, express_1.Router)();
 // All user lifecycle endpoints require authentication
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // Mobile Change
 router.post('/me/mobile/change/initiate', rate_limiter_1.otpInitiateLimiter, (0, validate_1.validate)({ body: user_schemas_1.initiateMobileChangeSchema }), user_controller_1.userController.initiateMobileChange);
 router.post('/me/mobile/change/confirm', rate_limiter_1.otpVerifyLimiter, (0, validate_1.validate)({ body: user_schemas_1.confirmMobileChangeSchema }), user_controller_1.userController.confirmMobileChange);

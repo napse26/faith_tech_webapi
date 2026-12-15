@@ -8,7 +8,7 @@ const maker_checker_middleware_1 = require("../middleware/maker-checker.middlewa
 const astrologer_pricing_controller_1 = require("../controllers/astrologer-pricing.controller");
 const pricing_validator_1 = require("../validators/pricing.validator");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate, maker_checker_middleware_1.requirePricingMaker);
+router.use(auth_middleware_1.authenticateAstrologer, auth_middleware_1.requireSelectedAstrologer, maker_checker_middleware_1.requirePricingMaker);
 // 1. Get current approved service pricing
 router.get('/', astrologer_pricing_controller_1.astrologerPricingController.getCurrentPricing);
 // 2. Submit new offer price

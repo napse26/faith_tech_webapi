@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { poojaController } from './pooja.controller';
+import { faqController } from '../faqs/faq.controller';
+import { getPoojaFaqsQuerySchema } from '../faqs/faq.schemas';
 import { reviewController } from '../reviews/review.controller';
 import { getPoojaReviewsQuerySchema } from '../reviews/review.schemas';
 import { validate } from '../../common/middleware/validate';
@@ -20,6 +22,7 @@ router.get('/:poojaIdOrSlug', poojaController.getPoojaDetails);
 router.get('/:poojaIdOrSlug/process', poojaController.getPoojaProcess);
 router.get('/:poojaIdOrSlug/participants', poojaController.getPoojaParticipants);
 router.get('/:poojaIdOrSlug/packages', poojaController.getPoojaPackages);
+router.get('/:poojaIdOrSlug/faqs', validate({ query: getPoojaFaqsQuerySchema }), faqController.getPoojaFaqs);
 router.get('/:poojaIdOrSlug/reviews', validate({ query: getPoojaReviewsQuerySchema }), reviewController.getPoojaReviews);
 router.get('/:pooja_id/reviews', validate({ query: getPoojaReviewsQuerySchema }), reviewController.getPoojaReviews);
 

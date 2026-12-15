@@ -11,7 +11,7 @@ const customer_schemas_1 = require("./customer.schemas");
 const rate_limiter_1 = require("../../common/middleware/rate-limiter");
 const router = (0, express_1.Router)();
 // Apply authentication to all /customers/me/* endpoints
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // =========================================================================
 // 3. CORE CUSTOMER PROFILE
 // =========================================================================

@@ -4611,7 +4611,7 @@
         "tags": [
           "Online Pooja Catalog (Public)"
         ],
-        "summary": "Get full pooja details, packages, and addons",
+        "summary": "Get pooja details, gallery, why-perform items, about section, participation steps, and packages",
         "parameters": [
           {
             "name": "poojaIdOrSlug",
@@ -4624,7 +4624,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Pooja details with packages, addons, benefits, and ritual steps",
+            "description": "Pooja details with gallery, whyPerformItems, aboutSection, participationSteps, and packages (FAQs served via /api/v1/faqs, reviews served via /api/v1/poojas/{poojaIdOrSlug}/reviews)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4632,6 +4632,221 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/faqs": {
+      "get": {
+        "tags": [
+          "FAQs (Centralized)"
+        ],
+        "summary": "Get centralized FAQs (global or pooja-specific via ?poojaId / ?poojaSlug)",
+        "parameters": [
+          {
+            "name": "poojaId",
+            "in": "query",
+            "required": false,
+            "description": "Optional pooja UUID or slug to resolve pooja-specific FAQs",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "poojaSlug",
+            "in": "query",
+            "required": false,
+            "description": "Optional pooja slug alias",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeGlobal",
+            "in": "query",
+            "required": false,
+            "description": "When true and pooja-specific FAQs exist, appends non-duplicate global FAQs",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resolved FAQ list with scope (POOJA_SPECIFIC, GLOBAL_FALLBACK, MERGED, or GLOBAL)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/faqs/poojas/{poojaIdOrSlug}": {
+      "get": {
+        "tags": [
+          "FAQs (Centralized)"
+        ],
+        "summary": "Get pooja-specific FAQs by pooja UUID or slug (falls back to global pooja FAQs)",
+        "parameters": [
+          {
+            "name": "poojaIdOrSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeGlobal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pooja-specific FAQs retrieved successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poojas/{poojaIdOrSlug}/faqs": {
+      "get": {
+        "tags": [
+          "FAQs (Centralized)"
+        ],
+        "summary": "Get pooja-specific FAQs (alias on poojas resource)",
+        "parameters": [
+          {
+            "name": "poojaIdOrSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeGlobal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pooja-specific FAQs retrieved successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/faqs": {
+      "get": {
+        "tags": [
+          "FAQs (Admin)"
+        ],
+        "summary": "List FAQs for admin management (filter by poojaId, globalOnly, includeInactive)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin FAQ list retrieved successfully"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "FAQs (Admin)"
+        ],
+        "summary": "Create a pooja-specific or global FAQ",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "FAQ created successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/faqs/{faqId}": {
+      "put": {
+        "tags": [
+          "FAQs (Admin)"
+        ],
+        "summary": "Update an existing FAQ",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "faqId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "FAQ updated successfully"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "FAQs (Admin)"
+        ],
+        "summary": "Delete an FAQ",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "faqId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "FAQ deleted successfully"
           }
         }
       }

@@ -331,7 +331,7 @@ class PresenceRepository {
         return database_1.prisma.astrologers.findMany({
             where: {
                 astrologer_id: { in: astrologerIds },
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             },
             select: {
                 astrologer_id: true,
@@ -350,7 +350,7 @@ class PresenceRepository {
         const limit = Math.min(50, Math.max(1, filter.limit || 20));
         const skip = (page - 1) * limit;
         const where = {
-            onboarding_status: 'APPROVED',
+            onboarding_status: { in: ['APPROVED', 'SELECTED'] },
             astrologer_presence: {
                 is: {
                     status: 'ONLINE'

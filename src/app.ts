@@ -26,6 +26,8 @@ import { poojaRoutes } from './modules/poojas/pooja.routes';
 import { poojaBookingRoutes } from './modules/poojas/pooja-booking.routes';
 import { adminPoojaRoutes } from './modules/poojas/admin-pooja.routes';
 import { adminPoojaBookingRoutes } from './modules/poojas/admin-pooja-booking.routes';
+import { faqRoutes } from './modules/faqs/faq.routes';
+import { adminFaqRoutes } from './modules/faqs/admin-faq.routes';
 import { reviewRoutes } from './modules/reviews/review.routes';
 import { walletRoutes } from './modules/wallet/wallet.routes';
 import { paymentRoutes } from './modules/payments/payment.routes';
@@ -212,6 +214,8 @@ export function createApp(): Express {
   app.use('/api/v1/admin/refunds', adminRefundRoutes);
   app.use('/api/v1/admin/poojas', adminPoojaRoutes);
   app.use('/api/v1/admin/pooja-bookings', adminPoojaBookingRoutes);
+  app.use('/api/v1/faqs', faqRoutes);
+  app.use('/api/v1/admin/faqs', adminFaqRoutes);
   app.use('/api/v1', reviewRoutes);
   app.use('/api/v1/wallet', walletRoutes);
   app.use('/api/v1/payments', paymentRoutes);

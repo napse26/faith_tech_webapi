@@ -1,12 +1,29 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.partnerService = exports.PartnerService = void 0;
 const crypto_1 = require("crypto");
+const fs_1 = __importDefault(require("fs"));
+const path_1 = __importDefault(require("path"));
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
 const agora_token_util_1 = require("./agora-token.util");
+const presence_service_1 = require("../astrologer-presence/services/presence.service");
+const astrologer_eligibility_1 = require("../astrologer-auth/astrologer-eligibility");
 const TDS_PERCENTAGE = 10;
 const MIN_WITHDRAWAL_INR = 100;
+const EDITABLE_DRAFT_STATUSES = new Set([
+    'DRAFT',
+    'IN_PROGRESS',
+    'ACTION_REQUIRED',
+    'INTERVIEW_CLEARED',
+    'FINAL_VERIFICATION_PENDING',
+    'SELECTED',
+    'APPROVED',
+]);
+const SUBMITTABLE_STATUSES = new Set(['DRAFT', 'IN_PROGRESS', 'ACTION_REQUIRED']);
 function generateApplicationToken() {
     const num = Math.floor(100000 + Math.random() * 900000);
     return `#AP-${num}`;
@@ -16,27 +33,255 @@ function maskAccountNumber(accountNumber) {
         return '••••';
     return `•••• ${accountNumber.slice(-4)}`;
 }
+function computeProfileCompletion(astro) {
+    let score = 0;
+    if (astro.display_name && astro.display_name !== 'Partner')
+        score += 15;
+    if (astro.legal_name || astro.gender || astro.date_of_birth)
+        score += 10;
+    if (astro.city && astro.state)
+        score += 10;
+    if ((astro.astrologer_specializations?.length ?? 0) > 0)
+        score += 15;
+    if ((astro.astrologer_languages?.length ?? 0) > 0)
+        score += 15;
+    if ((astro.experience_years ?? 0) > 0)
+        score += 10;
+    if (astro.learning_source || astro.qualification)
+        score += 10;
+    if ((astro.daily_hours_available ?? 0) > 0)
+        score += 5;
+    if (astro.profile_image)
+        score += 5;
+    if (astro.terms_accepted_at)
+        score += 5;
+    return Math.min(100, score);
+}
+function buildApplicationSteps(canonicalStatus, astro, interview, history) {
+    const findTimestamp = (statuses) => {
+        const match = history.find((h) => h.to_status && statuses.includes(h.to_status));
+        return match?.created_at ? match.created_at.toISOString() : null;
+    };
+    const rawUpper = (astro.onboarding_status || canonicalStatus || '').toUpperCase();
+    const isEvaluationDone = rawUpper === 'EVALUATION_COMPLETED' ||
+        rawUpper === 'INTERVIEW_CLEARED' ||
+        rawUpper === 'FINAL_VERIFICATION_PENDING';
+    const wasShortlisted = Boolean(interview?.shortlisted_at ||
+        findTimestamp(['PROFILE_SHORTLISTED', 'SHORTLISTED_UNSCHEDULED', 'INTERVIEW_SCHEDULED']));
+    const wasEvaluated = Boolean(interview?.completed_at ||
+        findTimestamp([
+            'UNDER_EVALUATION',
+            'INTERVIEW_PENDING_RESULT',
+            'EVALUATION_COMPLETED',
+            'INTERVIEW_CLEARED',
+            'FINAL_VERIFICATION_PENDING',
+        ]));
+    const resolveState = (stepNumber) => {
+        if (canonicalStatus === 'DRAFT') {
+            return 'PENDING';
+        }
+        if (canonicalStatus === 'SUBMITTED' || canonicalStatus === 'UNDER_REVIEW') {
+            if (stepNumber === 1)
+                return 'COMPLETED';
+            if (stepNumber === 2)
+                return 'CURRENT';
+            return 'PENDING';
+        }
+        if (canonicalStatus === 'ACTION_REQUIRED') {
+            if (stepNumber === 1)
+                return 'COMPLETED';
+            if (stepNumber === 2)
+                return 'ACTION_REQUIRED';
+            return 'PENDING';
+        }
+        if (canonicalStatus === 'PROFILE_SHORTLISTED') {
+            if (stepNumber <= 2)
+                return 'COMPLETED';
+            if (stepNumber === 3)
+                return 'CURRENT';
+            return 'PENDING';
+        }
+        if (canonicalStatus === 'UNDER_EVALUATION') {
+            if (isEvaluationDone) {
+                if (stepNumber <= 4)
+                    return 'COMPLETED';
+                return 'CURRENT';
+            }
+            if (stepNumber <= 3)
+                return 'COMPLETED';
+            if (stepNumber === 4)
+                return 'CURRENT';
+            return 'PENDING';
+        }
+        if (canonicalStatus === 'SELECTED') {
+            return 'COMPLETED';
+        }
+        if (canonicalStatus === 'REJECTED') {
+            if (stepNumber === 1)
+                return 'COMPLETED';
+            if (stepNumber === 2)
+                return 'COMPLETED';
+            if (stepNumber === 3)
+                return wasShortlisted ? 'COMPLETED' : 'PENDING';
+            if (stepNumber === 4)
+                return wasEvaluated ? 'COMPLETED' : 'PENDING';
+            return 'REJECTED';
+        }
+        if (canonicalStatus === 'SUSPENDED') {
+            if (stepNumber <= 4)
+                return 'COMPLETED';
+            return 'SUSPENDED';
+        }
+        return 'PENDING';
+    };
+    const resolveBadge = (stepNumber) => {
+        const st = resolveState(stepNumber);
+        if (st === 'COMPLETED')
+            return 'Completed';
+        if (st === 'ACTION_REQUIRED')
+            return 'Action Required';
+        if (st === 'REJECTED')
+            return 'Not Selected';
+        if (st === 'SUSPENDED')
+            return 'Suspended';
+        if (st === 'CURRENT') {
+            if (stepNumber === 5 && isEvaluationDone) {
+                return 'Waiting for Approval';
+            }
+            return 'In Progress';
+        }
+        return undefined;
+    };
+    const step3State = resolveState(3);
+    const formattedInterviewSlot = interview?.scheduled_at
+        ? interview.scheduled_at.toLocaleString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        })
+        : null;
+    const interviewSubtitle = step3State === 'COMPLETED'
+        ? 'Interview completed successfully.'
+        : formattedInterviewSlot
+            ? `Interview scheduled for ${formattedInterviewSlot}${interview?.meeting_url ? ' • Meeting link available below' : ''}`
+            : canonicalStatus === 'PROFILE_SHORTLISTED'
+                ? 'Profile shortlisted — interview schedule and meeting link will appear below.'
+                : 'Shortlisted profiles are invited for a live interview.';
+    const finalTitle = canonicalStatus === 'REJECTED'
+        ? 'Application Not Selected'
+        : canonicalStatus === 'SUSPENDED'
+            ? 'Account Suspended'
+            : 'Selected & Go Live';
+    const finalSubtitle = canonicalStatus === 'REJECTED'
+        ? astro.rejection_reason || 'You may reapply once the cooling-off period completes.'
+        : canonicalStatus === 'SUSPENDED'
+            ? astro.admin_notes || 'Consultation access is temporarily restricted. Contact support.'
+            : canonicalStatus === 'SELECTED'
+                ? 'Congratulations! You are approved — complete your profile to go Live.'
+                : isEvaluationDone
+                    ? 'Evaluation completed. Waiting for final approval from admin.'
+                    : 'Once approved, complete your profile to unlock the Astrologer Dashboard.';
+    return [
+        {
+            key: 'SUBMITTED',
+            stepNumber: 1,
+            title: 'Application Submitted',
+            subtitle: canonicalStatus === 'DRAFT'
+                ? 'Submit your completed onboarding application.'
+                : 'Application submitted and received by our team.',
+            state: resolveState(1),
+            badgeLabel: resolveBadge(1),
+            completedAt: (astro.submitted_at ? astro.submitted_at.toISOString() : null) ||
+                findTimestamp(['SUBMITTED']),
+        },
+        {
+            key: 'UNDER_REVIEW',
+            stepNumber: 2,
+            title: canonicalStatus === 'ACTION_REQUIRED' ? 'Action Required' : 'Profile Under Review',
+            subtitle: canonicalStatus === 'ACTION_REQUIRED'
+                ? astro.action_required_title ||
+                    astro.admin_notes ||
+                    'Please update the highlighted details and resubmit.'
+                : resolveState(2) === 'COMPLETED'
+                    ? 'Initial profile review completed.'
+                    : canonicalStatus === 'UNDER_REVIEW' || canonicalStatus === 'SUBMITTED'
+                        ? 'Our onboarding panel is reviewing your credentials and documents.'
+                        : 'Admin panel reviews expertise, experience & documents.',
+            state: resolveState(2),
+            badgeLabel: resolveBadge(2),
+            completedAt: resolveState(2) === 'COMPLETED'
+                ? findTimestamp(['PROFILE_SHORTLISTED', 'SHORTLISTED_UNSCHEDULED', 'UNDER_REVIEW'])
+                : findTimestamp(['UNDER_REVIEW', 'ACTION_REQUIRED']),
+        },
+        {
+            key: 'PROFILE_SHORTLISTED',
+            stepNumber: 3,
+            title: 'Shortlisted & Interview',
+            subtitle: interviewSubtitle,
+            state: step3State,
+            badgeLabel: resolveBadge(3),
+            completedAt: step3State === 'COMPLETED'
+                ? (interview?.completed_at ? interview.completed_at.toISOString() : null) ||
+                    findTimestamp(['UNDER_EVALUATION', 'INTERVIEW_PENDING_RESULT', 'EVALUATION_COMPLETED'])
+                : (interview?.shortlisted_at ? interview.shortlisted_at.toISOString() : null) ||
+                    findTimestamp(['PROFILE_SHORTLISTED', 'SHORTLISTED_UNSCHEDULED', 'INTERVIEW_SCHEDULED']),
+        },
+        {
+            key: 'UNDER_EVALUATION',
+            stepNumber: 4,
+            title: 'Final Evaluation',
+            subtitle: resolveState(4) === 'COMPLETED'
+                ? 'Evaluation completed.'
+                : canonicalStatus === 'UNDER_EVALUATION'
+                    ? 'Interview completed — final evaluation is currently in progress.'
+                    : 'Post-interview assessment and final evaluation.',
+            state: resolveState(4),
+            badgeLabel: resolveBadge(4),
+            completedAt: resolveState(4) === 'COMPLETED'
+                ? findTimestamp(['EVALUATION_COMPLETED', 'INTERVIEW_CLEARED', 'FINAL_VERIFICATION_PENDING', 'SELECTED', 'APPROVED'])
+                : (interview?.completed_at ? interview.completed_at.toISOString() : null) ||
+                    findTimestamp(['UNDER_EVALUATION', 'INTERVIEW_PENDING_RESULT']),
+        },
+        {
+            key: canonicalStatus === 'REJECTED'
+                ? 'REJECTED'
+                : canonicalStatus === 'SUSPENDED'
+                    ? 'SUSPENDED'
+                    : 'SELECTED',
+            stepNumber: 5,
+            title: finalTitle,
+            subtitle: finalSubtitle,
+            state: resolveState(5),
+            badgeLabel: resolveBadge(5),
+            completedAt: (astro.reviewed_at ? astro.reviewed_at.toISOString() : null) ||
+                findTimestamp(['SELECTED', 'APPROVED', 'REJECTED', 'SUSPENDED']),
+        },
+    ];
+}
+function computeStepProgressPercentage(steps) {
+    if (!steps.length)
+        return 0;
+    const completedCount = steps.filter((s) => s.state === 'COMPLETED').length;
+    return Math.round((completedCount / steps.length) * 100);
+}
 function resolveNextRoute(onboardingStatus, liveWelcomeAcknowledged) {
-    switch (onboardingStatus) {
+    const canonical = (0, astrologer_eligibility_1.normalizeApplicationStatus)(onboardingStatus);
+    switch (canonical) {
+        case 'DRAFT':
+            return '/(onboarding)/basic-identity';
+        case 'SELECTED':
+            return liveWelcomeAcknowledged ? '/(tabs)' : '/(review)/public-profile';
         case 'SUBMITTED':
         case 'UNDER_REVIEW':
-        case 'SHORTLISTED_UNSCHEDULED':
-        case 'INTERVIEW_SCHEDULED':
-            return '/(onboarding)/application-status';
-        case 'INTERVIEW_PENDING_RESULT':
-            return '/(onboarding)/interview-pending';
-        case 'NOT_SHORTLISTED':
-        case 'REJECTED':
-            return '/(review)/not-shortlisted';
-        case 'INTERVIEW_CLEARED':
-            return '/(review)/interview-cleared';
-        case 'FINAL_VERIFICATION_PENDING':
         case 'ACTION_REQUIRED':
-            return '/(review)/final-verification';
-        case 'APPROVED':
-            return liveWelcomeAcknowledged ? '/(tabs)' : '/(review)/verified-live';
+        case 'PROFILE_SHORTLISTED':
+        case 'UNDER_EVALUATION':
+        case 'REJECTED':
+        case 'SUSPENDED':
         default:
-            return '/(onboarding)/basic-identity';
+            return '/(onboarding)/application-status';
     }
 }
 class PartnerService {
@@ -60,34 +305,100 @@ class PartnerService {
         const astrologer = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
             include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true },
+                },
                 astrologer_specializations: { include: { specializations: true } },
                 astrologer_languages: { include: { languages: true } },
                 astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } },
+                astrologer_interviews: { take: 1, orderBy: { created_at: 'desc' } },
+                astrologer_documents: { orderBy: { created_at: 'desc' } },
+                astrologer_status_history: { orderBy: { created_at: 'asc' } },
             },
         });
         if (!astrologer) {
+            const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+                onboardingStatus: 'DRAFT',
+                userStatus: 'ACTIVE',
+                userIsActive: true,
+            });
             return {
                 hasApplication: false,
                 astrologerId: null,
                 applicationToken: null,
                 onboardingStatus: 'DRAFT',
+                canonicalStatus: 'DRAFT',
                 draftStep: 1,
+                profileCompletionPercentage: 0,
                 isVerified: false,
                 liveWelcomeAcknowledged: false,
+                goLiveApproved: false,
+                goLiveApprovedAt: null,
                 nextRoute: '/(onboarding)/basic-identity',
+                permissions,
+                actionRequired: null,
+                rejectionReason: null,
+                reapplyEligibleAfter: null,
+                adminRemarks: null,
+                interview: null,
+                steps: buildApplicationSteps('DRAFT', {}, null, []),
                 profile: null,
             };
         }
         const kyc = astrologer.astrologer_kyc[0] ?? null;
+        const interview = astrologer.astrologer_interviews[0] ?? null;
+        const userRec = astrologer.users_astrologers_user_idTousers;
+        const canonicalStatus = (0, astrologer_eligibility_1.normalizeApplicationStatus)(astrologer.onboarding_status);
+        const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+            onboardingStatus: astrologer.onboarding_status,
+            userStatus: userRec?.status,
+            userIsActive: userRec?.is_active,
+            reapplyEligibleAfter: astrologer.reapply_eligible_after,
+        });
+        const steps = buildApplicationSteps(canonicalStatus, astrologer, interview, astrologer.astrologer_status_history);
+        const stepProgressPercentage = computeStepProgressPercentage(steps);
+        const profileCompletionPercentage = canonicalStatus === 'DRAFT'
+            ? computeProfileCompletion(astrologer)
+            : stepProgressPercentage;
         return {
             hasApplication: true,
             astrologerId: Number(astrologer.astrologer_id),
             applicationToken: astrologer.application_token,
-            onboardingStatus: astrologer.onboarding_status ?? 'DRAFT',
+            onboardingStatus: canonicalStatus,
+            rawOnboardingStatus: astrologer.onboarding_status ?? 'DRAFT',
+            canonicalStatus,
             draftStep: astrologer.draft_step ?? 1,
+            profileCompletionPercentage,
             isVerified: Boolean(astrologer.is_verified),
             liveWelcomeAcknowledged: Boolean(astrologer.live_welcome_acknowledged),
+            goLiveApproved: Boolean(astrologer.go_live_approved),
+            goLiveApprovedAt: astrologer.go_live_approved_at ?? null,
             nextRoute: resolveNextRoute(astrologer.onboarding_status, astrologer.live_welcome_acknowledged),
+            permissions,
+            rejectionReason: astrologer.rejection_reason,
+            reapplyEligibleAfter: astrologer.reapply_eligible_after,
+            adminRemarks: astrologer.admin_notes,
+            actionRequired: canonicalStatus === 'ACTION_REQUIRED'
+                ? {
+                    title: astrologer.action_required_title ?? 'Action Required',
+                    message: astrologer.admin_notes ??
+                        astrologer.rejection_reason ??
+                        'Please update the requested details and resubmit your application.',
+                    fields: astrologer.action_required_fields ?? [],
+                }
+                : null,
+            interview: interview
+                ? {
+                    interviewId: interview.interview_id,
+                    status: interview.status,
+                    scheduledAt: interview.scheduled_at,
+                    meetingUrl: interview.meeting_url,
+                    officialCallerNumbers: interview.official_caller_nos,
+                    shortlistedAt: interview.shortlisted_at,
+                    completedAt: interview.completed_at,
+                }
+                : null,
+            steps,
             profile: {
                 displayName: astrologer.display_name,
                 legalName: astrologer.legal_name,
@@ -127,6 +438,8 @@ class PartnerService {
                         accountNumberMasked: maskAccountNumber(kyc.account_number),
                         bankName: kyc.bank_name,
                         ifscCode: kyc.ifsc_code,
+                        cancelledChequeUrl: kyc.cancelled_cheque_url ?? null,
+                        cancelledChequeName: kyc.cancelled_cheque_name ?? null,
                         pennyDropStatus: kyc.penny_drop_status ?? 'PENDING',
                         verificationStatus: kyc.verification_status ?? 'PENDING',
                     }
@@ -137,11 +450,24 @@ class PartnerService {
     async saveApplicationDraft(userId, input) {
         const existing = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
+            include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true },
+                },
+            },
         });
+        if (existing) {
+            const currentStatus = (existing.onboarding_status || 'DRAFT').toUpperCase();
+            if (!EDITABLE_DRAFT_STATUSES.has(currentStatus)) {
+                throw new app_error_1.ForbiddenError(`Application cannot be edited while status is ${currentStatus}`, 'APPLICATION_LOCKED');
+            }
+        }
         const parsedDob = input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth))
             ? new Date(input.dateOfBirth)
             : undefined;
+        const ensuredToken = existing?.application_token || generateApplicationToken();
         const dataPayload = {
+            application_token: ensuredToken,
             ...(input.draftStep !== undefined && { draft_step: input.draftStep }),
             ...(input.displayName !== undefined && { display_name: input.displayName }),
             ...(input.legalName !== undefined && { legal_name: input.legalName }),
@@ -234,74 +560,244 @@ class PartnerService {
                 });
             }
         }
+        const canonicalStatus = (0, astrologer_eligibility_1.normalizeApplicationStatus)(astrologer.onboarding_status);
+        const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+            onboardingStatus: astrologer.onboarding_status,
+            userStatus: existing?.users_astrologers_user_idTousers?.status ?? 'ACTIVE',
+            userIsActive: existing?.users_astrologers_user_idTousers?.is_active ?? true,
+            reapplyEligibleAfter: astrologer.reapply_eligible_after,
+        });
         return {
             astrologerId: Number(astrologer.astrologer_id),
-            onboardingStatus: astrologer.onboarding_status,
+            applicationToken: ensuredToken,
+            onboardingStatus: canonicalStatus,
+            rawOnboardingStatus: astrologer.onboarding_status,
             draftStep: astrologer.draft_step,
             displayName: astrologer.display_name,
+            permissions,
+        };
+    }
+    async updatePublicProfile(userId, input) {
+        const existing = await database_1.prisma.astrologers.findUnique({
+            where: { user_id: userId },
+            include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true },
+                },
+            },
+        });
+        if (!existing) {
+            throw new app_error_1.NotFoundError('Partner profile not found', 'PROFILE_NOT_FOUND');
+        }
+        const currentStatus = (existing.onboarding_status || 'DRAFT').toUpperCase();
+        if (!EDITABLE_DRAFT_STATUSES.has(currentStatus)) {
+            throw new app_error_1.ForbiddenError(`Public profile cannot be edited while status is ${currentStatus}`, 'PROFILE_EDIT_LOCKED');
+        }
+        const updated = await database_1.prisma.astrologers.update({
+            where: { astrologer_id: existing.astrologer_id },
+            data: {
+                display_name: input.displayName.trim(),
+                ...(input.aboutMe !== undefined && { about_me: input.aboutMe.trim() }),
+                ...(input.topSpecialties !== undefined && {
+                    top_specialties: input.topSpecialties,
+                }),
+                ...(input.profileImage !== undefined && {
+                    profile_image: input.profileImage,
+                }),
+                ...(input.instagramUrl !== undefined && {
+                    instagram_url: input.instagramUrl,
+                }),
+                ...(input.youtubeUrl !== undefined && {
+                    youtube_url: input.youtubeUrl,
+                }),
+                updated_on: new Date(),
+            },
+        });
+        if (input.specializationNames && input.specializationNames.length > 0) {
+            const specs = await database_1.prisma.specializations.findMany({
+                where: { specialization_name: { in: input.specializationNames } },
+            });
+            await database_1.prisma.astrologer_specializations.deleteMany({
+                where: { astrologer_id: updated.astrologer_id },
+            });
+            if (specs.length > 0) {
+                await database_1.prisma.astrologer_specializations.createMany({
+                    data: specs.map((s) => ({
+                        astrologer_id: updated.astrologer_id,
+                        specialization_id: s.specialization_id,
+                    })),
+                    skipDuplicates: true,
+                });
+            }
+        }
+        if (input.languageNames && input.languageNames.length > 0) {
+            const langs = await database_1.prisma.languages.findMany({
+                where: { language_name: { in: input.languageNames } },
+            });
+            await database_1.prisma.astrologer_languages.deleteMany({
+                where: { astrologer_id: updated.astrologer_id },
+            });
+            if (langs.length > 0) {
+                await database_1.prisma.astrologer_languages.createMany({
+                    data: langs.map((l) => ({
+                        astrologer_id: updated.astrologer_id,
+                        language_id: l.language_id,
+                    })),
+                    skipDuplicates: true,
+                });
+            }
+        }
+        return {
+            astrologerId: Number(updated.astrologer_id),
+            displayName: updated.display_name,
+            aboutMe: updated.about_me ?? '',
+            topSpecialties: updated.top_specialties ?? [],
+            profileImage: updated.profile_image,
+            onboardingStatus: (0, astrologer_eligibility_1.normalizeApplicationStatus)(updated.onboarding_status),
         };
     }
     async submitApplication(userId) {
         const astrologer = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
+            include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true },
+                },
+                astrologer_specializations: true,
+                astrologer_languages: true,
+            },
         });
         if (!astrologer) {
-            throw new app_error_1.NotFoundError('No partner application draft found');
+            throw new app_error_1.NotFoundError('No partner application draft found', 'APPLICATION_NOT_FOUND');
+        }
+        const currentStatus = (astrologer.onboarding_status || 'DRAFT').toUpperCase();
+        if (!SUBMITTABLE_STATUSES.has(currentStatus)) {
+            throw new app_error_1.BadRequestError(`Application cannot be submitted while in status ${currentStatus}`, 'INVALID_STATUS_FOR_SUBMIT');
+        }
+        if (!astrologer.display_name || astrologer.display_name.trim().length < 2) {
+            throw new app_error_1.BadRequestError('Please provide your display name before submitting the application.', 'INCOMPLETE_PROFILE');
         }
         const token = astrologer.application_token || generateApplicationToken();
-        const updated = await database_1.prisma.astrologers.update({
-            where: { astrologer_id: astrologer.astrologer_id },
-            data: {
-                application_token: token,
-                onboarding_status: 'SUBMITTED',
-                submitted_at: new Date(),
-                updated_on: new Date(),
-            },
+        const isResubmission = currentStatus === 'ACTION_REQUIRED';
+        const updated = await database_1.prisma.$transaction(async (tx) => {
+            const saved = await tx.astrologers.update({
+                where: { astrologer_id: astrologer.astrologer_id },
+                data: {
+                    application_token: token,
+                    onboarding_status: 'SUBMITTED',
+                    action_required_title: null,
+                    action_required_fields: [],
+                    submitted_at: new Date(),
+                    updated_on: new Date(),
+                },
+            });
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologer.astrologer_id,
+                    from_status: currentStatus,
+                    to_status: 'SUBMITTED',
+                    actor_id: userId,
+                    actor_role: 'ASTROLOGER',
+                    reason: isResubmission
+                        ? 'Partner updated requested details and resubmitted application'
+                        : 'Partner submitted 5-step onboarding application',
+                },
+            });
+            return saved;
         });
-        await database_1.prisma.astrologer_status_history.create({
-            data: {
-                astrologer_id: astrologer.astrologer_id,
-                from_status: astrologer.onboarding_status ?? 'DRAFT',
-                to_status: 'SUBMITTED',
-                actor_id: userId,
-                actor_role: 'ASTROLOGER',
-                reason: 'Partner submitted 5-step onboarding application',
-            },
+        const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+            onboardingStatus: updated.onboarding_status,
+            userStatus: astrologer.users_astrologers_user_idTousers?.status ?? 'ACTIVE',
+            userIsActive: astrologer.users_astrologers_user_idTousers?.is_active ?? true,
+            reapplyEligibleAfter: updated.reapply_eligible_after,
         });
         return {
             astrologerId: Number(updated.astrologer_id),
             applicationToken: token,
-            onboardingStatus: updated.onboarding_status,
+            onboardingStatus: 'SUBMITTED',
+            rawOnboardingStatus: updated.onboarding_status,
             submittedAt: updated.submitted_at,
+            permissions,
         };
     }
     async getApplicationStatus(userId) {
         const astrologer = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
             include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true, full_name: true, mobile_no: true },
+                },
                 astrologer_interviews: {
                     orderBy: { created_at: 'desc' },
                     take: 1,
                 },
+                astrologer_documents: {
+                    orderBy: { created_at: 'desc' },
+                },
+                astrologer_specializations: {
+                    include: { specializations: true },
+                },
+                astrologer_languages: {
+                    include: { languages: true },
+                },
+                astrologer_status_history: {
+                    orderBy: { created_at: 'desc' },
+                },
             },
         });
         if (!astrologer) {
-            throw new app_error_1.NotFoundError('Partner application not found');
+            throw new app_error_1.NotFoundError('Partner application not found', 'APPLICATION_NOT_FOUND');
         }
         const interview = astrologer.astrologer_interviews[0] ?? null;
+        const userRec = astrologer.users_astrologers_user_idTousers;
+        const canonicalStatus = (0, astrologer_eligibility_1.normalizeApplicationStatus)(astrologer.onboarding_status);
+        const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+            onboardingStatus: astrologer.onboarding_status,
+            userStatus: userRec?.status,
+            userIsActive: userRec?.is_active,
+            reapplyEligibleAfter: astrologer.reapply_eligible_after,
+        });
+        const historyAsc = [...astrologer.astrologer_status_history].reverse();
+        const steps = buildApplicationSteps(canonicalStatus, astrologer, interview, historyAsc);
+        const stepProgressPercentage = computeStepProgressPercentage(steps);
+        const profileCompletionPercentage = canonicalStatus === 'DRAFT'
+            ? computeProfileCompletion(astrologer)
+            : stepProgressPercentage;
+        // Ensure application token always exists for submitted/in-progress display
+        let applicationToken = astrologer.application_token;
+        if (!applicationToken) {
+            applicationToken = generateApplicationToken();
+            await database_1.prisma.astrologers
+                .update({
+                where: { astrologer_id: astrologer.astrologer_id },
+                data: { application_token: applicationToken },
+            })
+                .catch(() => { });
+        }
         return {
+            applicationId: Number(astrologer.astrologer_id),
             astrologerId: Number(astrologer.astrologer_id),
-            applicationToken: astrologer.application_token,
-            onboardingStatus: astrologer.onboarding_status ?? 'DRAFT',
+            applicationToken,
+            onboardingStatus: canonicalStatus,
+            rawOnboardingStatus: astrologer.onboarding_status ?? 'DRAFT',
+            draftStep: astrologer.draft_step ?? 1,
+            profileCompletionPercentage,
             isVerified: Boolean(astrologer.is_verified),
+            liveWelcomeAcknowledged: Boolean(astrologer.live_welcome_acknowledged),
+            goLiveApproved: Boolean(astrologer.go_live_approved),
+            goLiveApprovedAt: astrologer.go_live_approved_at ?? null,
             submittedAt: astrologer.submitted_at,
             reviewedAt: astrologer.reviewed_at,
             reapplyEligibleAfter: astrologer.reapply_eligible_after,
+            canReapply: permissions.canReapply,
             rejectionReason: astrologer.rejection_reason,
-            actionRequired: astrologer.onboarding_status === 'ACTION_REQUIRED'
+            adminRemarks: astrologer.admin_notes,
+            permissions,
+            actionRequired: canonicalStatus === 'ACTION_REQUIRED'
                 ? {
                     title: astrologer.action_required_title ?? 'Action Required',
-                    message: astrologer.rejection_reason ??
+                    message: astrologer.admin_notes ??
+                        astrologer.rejection_reason ??
                         'Please verify and resubmit your details.',
                     fields: astrologer.action_required_fields ?? [],
                 }
@@ -317,6 +813,82 @@ class PartnerService {
                     completedAt: interview.completed_at,
                 }
                 : null,
+            documents: astrologer.astrologer_documents.map((d) => ({
+                documentId: d.document_id,
+                documentType: d.document_type,
+                documentName: d.document_name,
+                fileUrl: d.file_url,
+                verificationStatus: d.verification_status ?? 'PENDING_REVIEW',
+                rejectionReason: d.rejection_reason,
+                uploadedAt: d.created_at,
+            })),
+            steps,
+            history: astrologer.astrologer_status_history.map((h) => ({
+                id: h.id,
+                fromStatus: h.from_status,
+                toStatus: h.to_status,
+                actorRole: h.actor_role,
+                reason: h.reason,
+                createdAt: h.created_at,
+            })),
+        };
+    }
+    async reapplyApplication(userId) {
+        const astrologer = await database_1.prisma.astrologers.findUnique({
+            where: { user_id: userId },
+            include: {
+                users_astrologers_user_idTousers: {
+                    select: { status: true, is_active: true },
+                },
+            },
+        });
+        if (!astrologer) {
+            throw new app_error_1.NotFoundError('Partner application not found', 'APPLICATION_NOT_FOUND');
+        }
+        const canonicalStatus = (0, astrologer_eligibility_1.normalizeApplicationStatus)(astrologer.onboarding_status);
+        if (canonicalStatus !== 'REJECTED') {
+            throw new app_error_1.BadRequestError('Only rejected applications can be reopened for re-application.', 'INVALID_STATUS_FOR_REAPPLY');
+        }
+        const now = new Date();
+        if (astrologer.reapply_eligible_after && astrologer.reapply_eligible_after > now) {
+            throw new app_error_1.ForbiddenError(`You are eligible to reapply after ${astrologer.reapply_eligible_after.toISOString().split('T')[0]}.`, 'REAPPLY_NOT_ELIGIBLE');
+        }
+        const updated = await database_1.prisma.$transaction(async (tx) => {
+            const saved = await tx.astrologers.update({
+                where: { astrologer_id: astrologer.astrologer_id },
+                data: {
+                    onboarding_status: 'DRAFT',
+                    draft_step: 1,
+                    rejection_reason: null,
+                    reapply_eligible_after: null,
+                    action_required_title: null,
+                    action_required_fields: [],
+                    updated_on: new Date(),
+                },
+            });
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologer.astrologer_id,
+                    from_status: astrologer.onboarding_status ?? 'REJECTED',
+                    to_status: 'DRAFT',
+                    actor_id: userId,
+                    actor_role: 'ASTROLOGER',
+                    reason: 'Applicant reopened rejected application as draft after eligibility period',
+                },
+            });
+            return saved;
+        });
+        const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
+            onboardingStatus: updated.onboarding_status,
+            userStatus: astrologer.users_astrologers_user_idTousers?.status ?? 'ACTIVE',
+            userIsActive: astrologer.users_astrologers_user_idTousers?.is_active ?? true,
+        });
+        return {
+            astrologerId: Number(updated.astrologer_id),
+            applicationToken: updated.application_token,
+            onboardingStatus: 'DRAFT',
+            draftStep: updated.draft_step ?? 1,
+            permissions,
         };
     }
     async requestInterviewReschedule(userId, input) {
@@ -404,6 +976,9 @@ class PartnerService {
         if (!astrologer) {
             throw new app_error_1.NotFoundError('Partner profile not found');
         }
+        if (input.isOnline === true && !astrologer.go_live_approved) {
+            throw new app_error_1.ForbiddenError('All are set, wait 48 hours to approval from admin to go Live.', 'GO_LIVE_PENDING');
+        }
         const updated = await database_1.prisma.astrologers.update({
             where: { astrologer_id: astrologer.astrologer_id },
             data: {
@@ -426,6 +1001,11 @@ class PartnerService {
                 updated_on: new Date(),
             },
         });
+        if (input.isOnline !== undefined) {
+            await presence_service_1.presenceService
+                .updateAvailability(userId, { isAvailable: input.isOnline })
+                .catch(() => undefined);
+        }
         return {
             chatRate: Number(updated.chat_rate ?? 0),
             callRate: Number(updated.call_rate ?? 0),
@@ -467,6 +1047,12 @@ class PartnerService {
                 payout_method: input.payoutMethod,
             }),
             ...(input.upiId !== undefined && { upi_id: input.upiId }),
+            ...(input.cancelledChequeUrl !== undefined && {
+                cancelled_cheque_url: input.cancelledChequeUrl,
+            }),
+            ...(input.cancelledChequeName !== undefined && {
+                cancelled_cheque_name: input.cancelledChequeName,
+            }),
             updated_on: new Date(),
         };
         const kyc = existingKyc
@@ -489,8 +1075,87 @@ class PartnerService {
             accountNumberMasked: maskAccountNumber(kyc.account_number),
             bankName: kyc.bank_name,
             ifscCode: kyc.ifsc_code,
+            cancelledChequeUrl: kyc.cancelled_cheque_url ?? null,
+            cancelledChequeName: kyc.cancelled_cheque_name ?? null,
             pennyDropStatus: kyc.penny_drop_status ?? 'PENDING',
             verificationStatus: kyc.verification_status ?? 'PENDING',
+        };
+    }
+    async uploadCancelledCheque(userId, input) {
+        const astrologer = await database_1.prisma.astrologers.findUnique({
+            where: { user_id: userId },
+            include: { astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } } },
+        });
+        if (!astrologer) {
+            throw new app_error_1.NotFoundError('Partner profile not found');
+        }
+        const rawBase64 = input.fileBase64.includes(',')
+            ? input.fileBase64.split(',').pop() || ''
+            : input.fileBase64;
+        const buffer = Buffer.from(rawBase64, 'base64');
+        if (buffer.length === 0) {
+            throw new app_error_1.BadRequestError('Uploaded file is empty', 'EMPTY_FILE');
+        }
+        if (buffer.length > 5 * 1024 * 1024) {
+            throw new app_error_1.BadRequestError('Cancelled cheque file must be 5 MB or smaller', 'FILE_TOO_LARGE');
+        }
+        const extMap = {
+            'image/jpeg': 'jpg',
+            'image/jpg': 'jpg',
+            'image/png': 'png',
+            'image/webp': 'webp',
+            'application/pdf': 'pdf',
+        };
+        const ext = extMap[input.mimeType] || 'jpg';
+        const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150);
+        const storedFileName = `cheque-${astrologer.astrologer_id.toString()}-${Date.now()}.${ext}`;
+        const uploadsDir = path_1.default.resolve(process.cwd(), 'uploads', 'kyc');
+        fs_1.default.mkdirSync(uploadsDir, { recursive: true });
+        fs_1.default.writeFileSync(path_1.default.join(uploadsDir, storedFileName), buffer);
+        const fileUrl = `/uploads/kyc/${storedFileName}`;
+        const existingKyc = astrologer.astrologer_kyc[0];
+        const kyc = existingKyc
+            ? await database_1.prisma.astrologer_kyc.update({
+                where: { astrologer_kyc_id: existingKyc.astrologer_kyc_id },
+                data: {
+                    cancelled_cheque_url: fileUrl,
+                    cancelled_cheque_name: safeName,
+                    updated_on: new Date(),
+                },
+            })
+            : await database_1.prisma.astrologer_kyc.create({
+                data: {
+                    astrologer_id: astrologer.astrologer_id,
+                    cancelled_cheque_url: fileUrl,
+                    cancelled_cheque_name: safeName,
+                    updated_on: new Date(),
+                },
+            });
+        // Sync into astrologer_documents so admins can review/verify the uploaded cancelled cheque
+        await database_1.prisma.astrologer_documents.deleteMany({
+            where: {
+                astrologer_id: astrologer.astrologer_id,
+                document_type: 'CANCELLED_CHEQUE',
+            },
+        });
+        const doc = await database_1.prisma.astrologer_documents.create({
+            data: {
+                astrologer_id: astrologer.astrologer_id,
+                document_type: 'CANCELLED_CHEQUE',
+                document_name: safeName,
+                file_url: fileUrl,
+                file_size: buffer.length,
+                mime_type: input.mimeType,
+                verification_status: 'PENDING_REVIEW',
+            },
+        });
+        return {
+            kycId: Number(kyc.astrologer_kyc_id),
+            documentId: doc.document_id,
+            cancelledChequeUrl: fileUrl,
+            cancelledChequeName: safeName,
+            mimeType: input.mimeType,
+            fileSize: buffer.length,
         };
     }
     async submitFinalVerification(userId) {
@@ -499,6 +1164,22 @@ class PartnerService {
         });
         if (!astrologer) {
             throw new app_error_1.NotFoundError('Partner profile not found');
+        }
+        const currentStatus = (astrologer.onboarding_status || '').toUpperCase();
+        // Already SELECTED/APPROVED astrologers completing post-selection profile keep SELECTED status
+        if (currentStatus === 'SELECTED' || currentStatus === 'APPROVED') {
+            const updated = await database_1.prisma.astrologers.update({
+                where: { astrologer_id: astrologer.astrologer_id },
+                data: {
+                    live_welcome_acknowledged: true,
+                    updated_on: new Date(),
+                },
+            });
+            return {
+                astrologerId: Number(updated.astrologer_id),
+                onboardingStatus: updated.onboarding_status,
+                liveWelcomeAcknowledged: true,
+            };
         }
         const updated = await database_1.prisma.astrologers.update({
             where: { astrologer_id: astrologer.astrologer_id },
@@ -520,6 +1201,7 @@ class PartnerService {
         return {
             astrologerId: Number(updated.astrologer_id),
             onboardingStatus: updated.onboarding_status,
+            liveWelcomeAcknowledged: Boolean(updated.live_welcome_acknowledged),
         };
     }
     async acknowledgeLiveWelcome(userId) {
@@ -533,7 +1215,10 @@ class PartnerService {
             where: { astrologer_id: astrologer.astrologer_id },
             data: { live_welcome_acknowledged: true, updated_on: new Date() },
         });
-        return { liveWelcomeAcknowledged: true };
+        return {
+            liveWelcomeAcknowledged: true,
+            goLiveApproved: Boolean(astrologer.go_live_approved),
+        };
     }
     async computeWithdrawableBalance(astrologerId) {
         const [chatAgg, withdrawalAgg] = await Promise.all([
@@ -584,6 +1269,9 @@ class PartnerService {
             astrologerId: Number(astrologer.astrologer_id),
             displayName: astrologer.display_name,
             isVerified: Boolean(astrologer.is_verified),
+            liveWelcomeAcknowledged: Boolean(astrologer.live_welcome_acknowledged),
+            goLiveApproved: Boolean(astrologer.go_live_approved),
+            goLiveApprovedAt: astrologer.go_live_approved_at ?? null,
             onboardingStatus: astrologer.onboarding_status ?? 'DRAFT',
             isOnline: Boolean(astrologer.is_online),
             chatConsultationsEnabled: astrologer.chat_consultations_enabled ?? true,

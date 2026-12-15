@@ -16,6 +16,7 @@ function createErrorResponse(message = 'Request could not be processed', errors 
     return {
         success: false,
         message,
+        errorCode: primaryCode,
         data: null,
         error: {
             code: primaryCode,

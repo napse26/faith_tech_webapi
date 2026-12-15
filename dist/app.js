@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.app = void 0;
 exports.createApp = createApp;
+const path_1 = __importDefault(require("path"));
 const express_1 = __importDefault(require("express"));
 const helmet_1 = __importDefault(require("helmet"));
 const cors_1 = __importDefault(require("cors"));
@@ -18,6 +19,8 @@ const api_response_1 = require("./common/types/api-response");
 const openapi_json_1 = __importDefault(require("./docs/openapi.json"));
 // Route imports
 const auth_routes_1 = require("./modules/auth/auth.routes");
+const astrologer_auth_routes_1 = require("./modules/astrologer-auth/astrologer-auth.routes");
+const admin_auth_routes_1 = require("./modules/admin-auth/admin-auth.routes");
 const profile_routes_1 = require("./modules/profiles/profile.routes");
 const birth_details_routes_1 = require("./modules/birth-details/birth-details.routes");
 const user_routes_1 = require("./modules/users/user.routes");
@@ -29,6 +32,8 @@ const pooja_routes_1 = require("./modules/poojas/pooja.routes");
 const pooja_booking_routes_1 = require("./modules/poojas/pooja-booking.routes");
 const admin_pooja_routes_1 = require("./modules/poojas/admin-pooja.routes");
 const admin_pooja_booking_routes_1 = require("./modules/poojas/admin-pooja-booking.routes");
+const faq_routes_1 = require("./modules/faqs/faq.routes");
+const admin_faq_routes_1 = require("./modules/faqs/admin-faq.routes");
 const review_routes_1 = require("./modules/reviews/review.routes");
 const wallet_routes_1 = require("./modules/wallet/wallet.routes");
 const payment_routes_1 = require("./modules/payments/payment.routes");
@@ -79,12 +84,13 @@ function createApp() {
         credentials: true
     }));
     app.use(express_1.default.json({
-        limit: '1mb',
+        limit: '8mb',
         verify: (req, _res, buf) => {
             req.rawBody = buf;
         }
     }));
-    app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
+    app.use(express_1.default.urlencoded({ extended: true, limit: '8mb' }));
+    app.use('/uploads', express_1.default.static(path_1.default.resolve(process.cwd(), 'uploads')));
     // Request correlation / trace ID & gzip JSON response compression
     app.use(request_id_1.requestIdMiddleware);
     app.use(compression_1.compressionMiddleware);
@@ -148,6 +154,8 @@ function createApp() {
     app.use('/api', rate_limiter_1.globalLimiter);
     // Mount versioned module routes
     app.use('/api/v1/auth', auth_routes_1.authRoutes);
+    app.use('/api/v1/astrologer/auth', astrologer_auth_routes_1.astrologerAuthRoutes);
+    app.use('/api/v1/admin/auth', admin_auth_routes_1.adminAuthRoutes);
     app.use('/api/v1/customer', customer_feature_routes_1.customerV1Router);
     app.use('/api/v1/customers', customer_feature_routes_1.customerV1Router);
     app.use('/api/v1/customers/me', customer_routes_1.customerRoutes);
@@ -169,6 +177,8 @@ function createApp() {
     app.use('/api/v1/admin/refunds', admin_refund_routes_1.adminRefundRoutes);
     app.use('/api/v1/admin/poojas', admin_pooja_routes_1.adminPoojaRoutes);
     app.use('/api/v1/admin/pooja-bookings', admin_pooja_booking_routes_1.adminPoojaBookingRoutes);
+    app.use('/api/v1/faqs', faq_routes_1.faqRoutes);
+    app.use('/api/v1/admin/faqs', admin_faq_routes_1.adminFaqRoutes);
     app.use('/api/v1', review_routes_1.reviewRoutes);
     app.use('/api/v1/wallet', wallet_routes_1.walletRoutes);
     app.use('/api/v1/payments', payment_routes_1.paymentRoutes);

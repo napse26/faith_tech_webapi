@@ -34,13 +34,14 @@ class AuthService {
                 where: { mobile_no: verification.phoneNumber },
                 include: {
                     user_roles: {
+                        orderBy: { user_role_id: 'asc' },
                         include: { roles: true }
                     },
                     customer_details_customer_details_user_idTousers: true
                 }
             });
             let isNewUser = false;
-            let primaryRole = 'CUSTOMER';
+            let primaryRole;
             if (!user) {
                 // Customer does not exist: create user record
                 isNewUser = true;
@@ -59,12 +60,13 @@ class AuthService {
                         customer_details_customer_details_user_idTousers: true
                     }
                 });
-                // Assign default CUSTOMER role (role_id = 1)
-                await tx.user_roles.create({
+                // Assign CUSTOMER role (role_id = 1) in user_roles on signup
+                const createdUserRole = await tx.user_roles.create({
                     data: {
                         user_id: user.user_id,
                         role_id: 1
-                    }
+                    },
+                    include: { roles: true }
                 });
                 // Create empty customer profile
                 await tx.customer_details.create({
@@ -72,7 +74,7 @@ class AuthService {
                         user_id: user.user_id
                     }
                 });
-                primaryRole = 'CUSTOMER';
+                primaryRole = createdUserRole.roles.role_name;
                 await audit_service_1.auditService.log({
                     userId: user.user_id,
                     phoneNumber: user.mobile_no,
@@ -98,7 +100,16 @@ class AuthService {
                         data: { is_mobile_verified: true }
                     });
                 }
-                primaryRole = user.user_roles[0]?.roles?.role_name || 'CUSTOMER';
+                const existingRoles = user.user_roles
+                    .map(ur => ur.roles?.role_name)
+                    .filter((r) => Boolean(r));
+                if (existingRoles.length === 0) {
+                    throw new app_error_1.ForbiddenError('Account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED');
+                }
+                if (!existingRoles.includes('CUSTOMER')) {
+                    throw new app_error_1.ForbiddenError('This account is not registered for the Customer app. Please use the Astrologer or Admin login API.', 'CUSTOMER_ROLE_REQUIRED');
+                }
+                primaryRole = 'CUSTOMER';
                 await audit_service_1.auditService.log({
                     userId: user.user_id,
                     phoneNumber: user.mobile_no,
@@ -108,14 +119,15 @@ class AuthService {
                     status: 'SUCCESS'
                 }, tx);
             }
-            // Create authenticated device session & token pair
+            // Create authenticated device session & customer-scoped token pair
             const tokens = await session_service_1.sessionService.issueTokenPair({
                 userId: user.user_id,
                 deviceId: deviceInfo.deviceId,
                 deviceType: deviceInfo.platform,
                 deviceName: deviceInfo.deviceName,
                 ipAddress: deviceInfo.ipAddress,
-                userAgent: deviceInfo.userAgent
+                userAgent: deviceInfo.userAgent,
+                tokenType: 'CUSTOMER_ACCESS'
             }, tx);
             const customerProfile = user.customer_details_customer_details_user_idTousers;
             const customerName = user.full_name ||
@@ -152,7 +164,30 @@ class AuthService {
      * Refresh Token rotation with reuse detection
      */
     async refreshToken(refreshToken, ipAddress, userAgent) {
-        return session_service_1.sessionService.rotateRefreshToken(refreshToken, ipAddress, userAgent);
+        return session_service_1.sessionService.rotateRefreshToken(refreshToken, ipAddress, userAgent, 'CUSTOMER_ACCESS', async (userId) => {
+            const user = await database_1.prisma.users.findUnique({
+                where: { user_id: userId },
+                select: {
+                    status: true,
+                    is_active: true,
+                    user_roles: { include: { roles: true } }
+                }
+            });
+            if (!user) {
+                throw new app_error_1.ForbiddenError('User account not found', 'USER_NOT_FOUND');
+            }
+            const status = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+            if (status === 'BLOCKED') {
+                throw new app_error_1.ForbiddenError('Account has been blocked', 'ACCOUNT_BLOCKED');
+            }
+            if (status === 'SUSPENDED') {
+                throw new app_error_1.ForbiddenError('Account has been suspended', 'ACCOUNT_SUSPENDED');
+            }
+            const roles = user.user_roles.map((ur) => ur.roles?.role_name).filter(Boolean);
+            if (!roles.includes('CUSTOMER')) {
+                throw new app_error_1.ForbiddenError('This refresh token does not belong to a Customer account.', 'CUSTOMER_ROLE_REQUIRED');
+            }
+        });
     }
     /**
      * Logout current session
@@ -175,6 +210,7 @@ class AuthService {
             where: { user_id: parsedUserId },
             include: {
                 user_roles: {
+                    orderBy: { user_role_id: 'asc' },
                     include: { roles: true }
                 },
                 customer_details_customer_details_user_idTousers: true
@@ -183,10 +219,16 @@ class AuthService {
         if (!user) {
             throw new app_error_1.NotFoundError('User not found', 'USER_NOT_FOUND');
         }
+        const userRoles = user.user_roles
+            .map(ur => ur.roles?.role_name)
+            .filter((r) => Boolean(r));
+        if (userRoles.length === 0) {
+            throw new app_error_1.ForbiddenError('Account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED');
+        }
         const customerProfile = user.customer_details_customer_details_user_idTousers;
         const customerName = user.full_name ||
             (customerProfile?.first_name ? `${customerProfile.first_name} ${customerProfile.last_name || ''}`.trim() : null);
-        const primaryRole = user.user_roles[0]?.roles?.role_name || 'CUSTOMER';
+        const primaryRole = userRoles[0];
         const isProfileComplete = !!(customerName && customerProfile?.gender && customerProfile?.date_of_birth);
         return {
             customerId: Number(user.user_id),

@@ -41,7 +41,7 @@ class AstrologerPricingService {
         if (!astro) {
             throw new app_error_1.ForbiddenError('Authenticated user is not a registered astrologer', 'NOT_AN_ASTROLOGER');
         }
-        if (astro.onboarding_status !== 'APPROVED') {
+        if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
             throw new app_error_1.ForbiddenError('Only approved astrologers can manage service pricing', 'ASTROLOGER_NOT_APPROVED');
         }
         return astro;
@@ -1149,7 +1149,7 @@ class AstrologerPricingService {
         const astro = await database_1.prisma.astrologers.findFirst({
             where: {
                 astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             }
         });
         if (!astro) {

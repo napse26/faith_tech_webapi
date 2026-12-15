@@ -371,10 +371,6 @@ export class PoojaService {
           where: { is_active: true },
           orderBy: { price: 'asc' }
         },
-        pooja_addons: {
-          where: { is_active: true },
-          orderBy: { price: 'asc' }
-        },
         priests: true,
         pooja_slots: {
           where: {
@@ -382,11 +378,6 @@ export class PoojaService {
             slot_date: { gte: new Date(new Date().setHours(0, 0, 0, 0)) }
           },
           orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
-          take: 5
-        },
-        common_reviews: {
-          where: { review_type: 'POOJA', review_status: 'APPROVED' },
-          orderBy: { created_at: 'desc' },
           take: 5
         }
       }
@@ -476,64 +467,6 @@ export class PoojaService {
       totalParticipants = computedTotal;
       participantsLabel = `${computedTotal.toLocaleString('en-IN')}+ Devotees Enrolled`;
     }
-
-    // Detailed step-by-step Pooja Process
-    const defaultProcess = [
-      {
-        stepNumber: 1,
-        title: 'Sankalp & Deep Prajwalan',
-        description: 'The head Acharya lights the sacred Akhand Jyot, recites Vedic Ganpati invocations, and formally pronounces your Gotra, Nakshatra, and family names into the Sankalp patra.',
-        significance: 'Establishes the divine link between the devotee and the presiding deity, removing all karmic obstacles.',
-        duration: '10-15 mins'
-      },
-      {
-        stepNumber: 2,
-        title: 'Shodashopachara & Panchamrit Abhishekam',
-        description: 'Consecration of the deity/Shivalinga with holy Gangajal, cow milk, fresh curd, pure desi cow ghee, honey, and sugarcane juice accompanied by sacred Vedic stotram chanting.',
-        significance: 'Purifies subtle energy channels, cleanses sins, and brings peace, healing, and divine grace.',
-        duration: '25-30 mins'
-      },
-      {
-        stepNumber: 3,
-        title: 'Vedic Mantra Recitation & Archana',
-        description: 'Chanting of sacred Vedic mantras (Sri Rudram / Sri Suktam / Atharvashirsha) with offerings of 108 fresh Bilva leaves, Chandan, and sacred flowers.',
-        significance: 'Pacifies planetary doshas (Rahu-Ketu, Shani, Manglik) and bestows health, long life, and spiritual aura.',
-        duration: '20 mins'
-      },
-      {
-        stepNumber: 4,
-        title: 'Sacred Hawan & Personalized Ahuti',
-        description: 'Sacred fire ritual (Havan) performed in the consecrated Homa Kund with rare herbs and pure samagri. Personalized ahutis are offered invoking divine blessings for your family.',
-        significance: 'Dispels negative energies, protects from evil eye, and attracts prosperity, wealth, and career breakthroughs.',
-        duration: '25-30 mins'
-      },
-      {
-        stepNumber: 5,
-        title: 'Maha Aarti & Shankhanaad',
-        description: 'Grand Vedic Aarti performed with multi-tiered camphor flames and Pancha Deepa, accompanied by sacred bells and conch blowing.',
-        significance: 'Fills the atmosphere with divine vibrational frequencies and seals spiritual merits into the devotee’s aura.',
-        duration: '10 mins'
-      },
-      {
-        stepNumber: 6,
-        title: 'Prasad Consecration & Speed Post Dispatch',
-        description: 'Blessed prasad (Gangajal, dry fruits, sacred thread, energized copper yantra) is sanctified in the Garbhagriha, packed safely, and dispatched to your home address.',
-        significance: 'Brings authentic temple blessings physically into your home shrine to sanctify your living space.',
-        duration: 'Concluding'
-      }
-    ];
-
-    const poojaProcess = (Array.isArray((pooja as any).pooja_process) && ((pooja as any).pooja_process as any[]).length > 0)
-      ? (pooja as any).pooja_process
-      : (Array.isArray(pooja.ritual_steps) && pooja.ritual_steps.length > 0)
-        ? pooja.ritual_steps.map((step, idx) => ({
-            stepNumber: idx + 1,
-            title: step.split(':')[0] || `Ritual Step ${idx + 1}`,
-            description: step.split(':')[1]?.trim() || step,
-            significance: 'Vedic scriptural ritual performed for devotee welfare',
-            duration: '15-20 mins'
-          }))
-        : defaultProcess;
 
     // Format packages: INDIVIDUAL, PARTNER, FAMILY, JOINT_FAMILY_BHOG
     const formattedPackages = pooja.pooja_packages.map(pkg => {
@@ -703,7 +636,6 @@ export class PoojaService {
         seconds: String(seconds).padStart(2, '0'),
         isCommenced: msUntilCommence === 0
       },
-      benefits: pooja.benefits || [],
       whyPerformItems,
       includedItems: (Array.isArray(pooja.included_items) && (pooja.included_items as any[]).length > 0)
         ? pooja.included_items
@@ -711,8 +643,6 @@ export class PoojaService {
       gallery: (Array.isArray(pooja.gallery_images) && (pooja.gallery_images as any[]).length > 0)
         ? pooja.gallery_images
         : defaultGallery,
-      description: pooja.description,
-      significance: pooja.significance,
       aboutSection: {
         title: 'About - Puja, Mandir & Bhagwan',
         summary: pooja.description,
@@ -720,26 +650,8 @@ export class PoojaService {
         aboutBhagwan,
         significance: pooja.significance
       },
-      poojaProcess,
       participationSteps: commonContent.participationSteps,
-      faqs: commonContent.faqs,
       packages: formattedPackages,
-      addons: pooja.pooja_addons.map(a => ({
-        addonId: a.addon_id,
-        title: a.title,
-        description: a.description,
-        price: Number(a.price),
-        maxQuantity: a.max_quantity ?? 10
-      })),
-      reviews: pooja.common_reviews.map(r => ({
-        reviewId: r.review_id,
-        reviewerName: r.is_anonymous ? 'Anonymous Devotee' : (r.reviewer_name || 'Devotee'),
-        reviewerCity: r.is_anonymous ? null : (r.reviewer_city || 'Varanasi'),
-        rating: Number(r.rating),
-        reviewText: r.review_text,
-        isVerifiedSeva: r.is_verified_purchase ?? true,
-        date: r.created_at ? r.created_at.toISOString().split('T')[0] : 'Recently'
-      })),
       startingPrice,
       participateNowLink: `/api/v1/poojas/${pooja.slug}`
     };
@@ -884,11 +796,78 @@ export class PoojaService {
   }
 
   async getPoojaProcess(idOrSlug: string) {
-    const details = await this.getPoojaDetails(idOrSlug);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
+    const pooja = await prisma.poojas.findFirst({
+      where: isUuid
+        ? { pooja_id: idOrSlug, status: 'PUBLISHED' }
+        : { slug: idOrSlug, status: 'PUBLISHED' }
+    });
+
+    if (!pooja) {
+      throw new NotFoundError('Pooja not found or not published', 'POOJA_NOT_FOUND');
+    }
+
+    const defaultProcess = [
+      {
+        stepNumber: 1,
+        title: 'Sankalp & Deep Prajwalan',
+        description: 'The head Acharya lights the sacred Akhand Jyot, recites Vedic Ganpati invocations, and formally pronounces your Gotra, Nakshatra, and family names into the Sankalp patra.',
+        significance: 'Establishes the divine link between the devotee and the presiding deity, removing all karmic obstacles.',
+        duration: '10-15 mins'
+      },
+      {
+        stepNumber: 2,
+        title: 'Shodashopachara & Panchamrit Abhishekam',
+        description: 'Consecration of the deity/Shivalinga with holy Gangajal, cow milk, fresh curd, pure desi cow ghee, honey, and sugarcane juice accompanied by sacred Vedic stotram chanting.',
+        significance: 'Purifies subtle energy channels, cleanses sins, and brings peace, healing, and divine grace.',
+        duration: '25-30 mins'
+      },
+      {
+        stepNumber: 3,
+        title: 'Vedic Mantra Recitation & Archana',
+        description: 'Chanting of sacred Vedic mantras (Sri Rudram / Sri Suktam / Atharvashirsha) with offerings of 108 fresh Bilva leaves, Chandan, and sacred flowers.',
+        significance: 'Pacifies planetary doshas (Rahu-Ketu, Shani, Manglik) and bestows health, long life, and spiritual aura.',
+        duration: '20 mins'
+      },
+      {
+        stepNumber: 4,
+        title: 'Sacred Hawan & Personalized Ahuti',
+        description: 'Sacred fire ritual (Havan) performed in the consecrated Homa Kund with rare herbs and pure samagri. Personalized ahutis are offered invoking divine blessings for your family.',
+        significance: 'Dispels negative energies, protects from evil eye, and attracts prosperity, wealth, and career breakthroughs.',
+        duration: '25-30 mins'
+      },
+      {
+        stepNumber: 5,
+        title: 'Maha Aarti & Shankhanaad',
+        description: 'Grand Vedic Aarti performed with multi-tiered camphor flames and Pancha Deepa, accompanied by sacred bells and conch blowing.',
+        significance: 'Fills the atmosphere with divine vibrational frequencies and seals spiritual merits into the devotee’s aura.',
+        duration: '10 mins'
+      },
+      {
+        stepNumber: 6,
+        title: 'Prasad Consecration & Speed Post Dispatch',
+        description: 'Blessed prasad (Gangajal, dry fruits, sacred thread, energized copper yantra) is sanctified in the Garbhagriha, packed safely, and dispatched to your home address.',
+        significance: 'Brings authentic temple blessings physically into your home shrine to sanctify your living space.',
+        duration: 'Concluding'
+      }
+    ];
+
+    const poojaProcess = (Array.isArray((pooja as any).pooja_process) && ((pooja as any).pooja_process as any[]).length > 0)
+      ? (pooja as any).pooja_process
+      : (Array.isArray(pooja.ritual_steps) && pooja.ritual_steps.length > 0)
+        ? pooja.ritual_steps.map((step, idx) => ({
+            stepNumber: idx + 1,
+            title: step.split(':')[0] || `Ritual Step ${idx + 1}`,
+            description: step.split(':')[1]?.trim() || step,
+            significance: 'Vedic scriptural ritual performed for devotee welfare',
+            duration: '15-20 mins'
+          }))
+        : defaultProcess;
+
     return {
-      poojaId: details.poojaId,
-      title: details.title,
-      poojaProcess: details.poojaProcess
+      poojaId: pooja.pooja_id,
+      title: pooja.title,
+      poojaProcess
     };
   }
 

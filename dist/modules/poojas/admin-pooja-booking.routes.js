@@ -8,7 +8,7 @@ const validate_1 = require("../../common/middleware/validate");
 const pooja_schemas_1 = require("./pooja.schemas");
 const router = (0, express_1.Router)();
 // Protect all admin booking endpoints
-router.use(auth_middleware_1.authenticate, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
 // Bookings management
 router.get('/', admin_pooja_controller_1.adminPoojaController.listBookings);
 router.get('/:bookingId', admin_pooja_controller_1.adminPoojaController.getBookingDetails);

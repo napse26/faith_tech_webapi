@@ -1,0 +1,15 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.adminFaqRoutes = void 0;
+const express_1 = require("express");
+const faq_controller_1 = require("./faq.controller");
+const auth_middleware_1 = require("../../common/middleware/auth.middleware");
+const validate_1 = require("../../common/middleware/validate");
+const faq_schemas_1 = require("./faq.schemas");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
+router.get('/', (0, validate_1.validate)({ query: faq_schemas_1.listAdminFaqsQuerySchema }), faq_controller_1.faqController.listAdminFaqs);
+router.post('/', (0, validate_1.validate)({ body: faq_schemas_1.createFaqSchema }), faq_controller_1.faqController.createFaq);
+router.put('/:faqId', (0, validate_1.validate)({ body: faq_schemas_1.updateFaqSchema }), faq_controller_1.faqController.updateFaq);
+router.delete('/:faqId', faq_controller_1.faqController.deleteFaq);
+exports.adminFaqRoutes = router;

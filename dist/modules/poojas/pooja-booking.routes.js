@@ -8,7 +8,7 @@ const validate_1 = require("../../common/middleware/validate");
 const pooja_schemas_1 = require("./pooja.schemas");
 const router = (0, express_1.Router)();
 // Devotee Authentication required for all quotes and bookings
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // =========================================================================
 // 1. CHECKOUT CONTEXT & FAMILY PROFILES
 // =========================================================================

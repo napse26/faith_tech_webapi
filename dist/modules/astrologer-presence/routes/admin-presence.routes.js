@@ -8,7 +8,7 @@ const admin_presence_controller_1 = require("../controllers/admin-presence.contr
 const presence_validator_1 = require("../validators/presence.validator");
 const router = (0, express_1.Router)();
 // Admin RBAC protection
-router.use(auth_middleware_1.authenticate, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
 router.get('/presence', (0, validate_1.validate)({ query: presence_validator_1.adminPresenceQuerySchema }), admin_presence_controller_1.adminPresenceController.listLivePresences);
 router.get('/presence/analytics', admin_presence_controller_1.adminPresenceController.getAnalytics);
 router.get('/:id(\\d+)/presence/history', (0, validate_1.validate)({ query: presence_validator_1.adminPresenceHistoryQuerySchema }), admin_presence_controller_1.adminPresenceController.getHistory);

@@ -7,7 +7,7 @@ const validate_1 = require("../../../common/middleware/validate");
 const refund_controller_1 = require("../controllers/refund.controller");
 const refund_validator_1 = require("../validators/refund.validator");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'));
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'));
 // Configuration endpoints (MUST precede /:refundId!)
 router.get('/configuration', refund_controller_1.refundController.getConfiguration);
 router.put('/configuration', (0, validate_1.validate)({ body: refund_validator_1.updateRefundConfigurationSchema }), refund_controller_1.refundController.updateConfiguration);

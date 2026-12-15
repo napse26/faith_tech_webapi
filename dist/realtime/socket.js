@@ -63,14 +63,29 @@ async function initSocketIO(httpServer) {
             }
             // Verify active session (revocation & expiration check)
             if (payload.sid) {
-                const session = await database_1.prisma.user_sessions.findUnique({
-                    where: { id: payload.sid },
-                    select: { id: true, revoked_at: true, expires_at: true }
-                });
-                if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
-                    return next(new Error('Session has been revoked or expired'));
+                if (payload.typ === 'ASTROLOGER_ACCESS' && payload.astrologerId) {
+                    const astroSession = await database_1.prisma.astrologer_sessions.findUnique({
+                        where: { id: payload.sid },
+                        select: { id: true, astrologer_id: true, revoked_at: true, expires_at: true }
+                    });
+                    if (!astroSession ||
+                        astroSession.astrologer_id !== BigInt(payload.astrologerId) ||
+                        astroSession.revoked_at !== null ||
+                        astroSession.expires_at < new Date()) {
+                        return next(new Error('Session has been revoked or expired'));
+                    }
+                    socket.sessionId = astroSession.id;
                 }
-                socket.sessionId = session.id;
+                else {
+                    const session = await database_1.prisma.user_sessions.findUnique({
+                        where: { id: payload.sid },
+                        select: { id: true, revoked_at: true, expires_at: true }
+                    });
+                    if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
+                        return next(new Error('Session has been revoked or expired'));
+                    }
+                    socket.sessionId = session.id;
+                }
             }
             const userId = BigInt(payload.sub);
             // Load user status and roles from PostgreSQL
@@ -81,6 +96,7 @@ async function initSocketIO(httpServer) {
                     status: true,
                     is_active: true,
                     user_roles: {
+                        orderBy: { user_role_id: 'asc' },
                         include: { roles: true }
                     }
                 }
@@ -95,9 +111,12 @@ async function initSocketIO(httpServer) {
             const userRoles = user.user_roles
                 .map((ur) => ur.roles?.role_name)
                 .filter((r) => Boolean(r));
+            if (userRoles.length === 0) {
+                return next(new Error('Account has no assigned role'));
+            }
             socket.userId = userId;
-            socket.userRoles = userRoles.length > 0 ? userRoles : ['CUSTOMER'];
-            socket.userRole = socket.userRoles[0];
+            socket.userRoles = userRoles;
+            socket.userRole = userRoles[0];
             const rawDeviceId = socket.handshake.auth?.deviceId || socket.handshake.headers?.['x-device-id'];
             if (rawDeviceId && typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0) {
                 socket.deviceId = rawDeviceId.trim().slice(0, 255);
@@ -109,7 +128,8 @@ async function initSocketIO(httpServer) {
             });
             if (astro) {
                 socket.astrologerId = astro.astrologer_id;
-                socket.astrologerApproved = astro.onboarding_status === 'APPROVED';
+                socket.astrologerApproved =
+                    astro.onboarding_status === 'APPROVED' || astro.onboarding_status === 'SELECTED';
             }
             next();
         }

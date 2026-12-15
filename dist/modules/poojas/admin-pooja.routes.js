@@ -8,7 +8,7 @@ const validate_1 = require("../../common/middleware/validate");
 const pooja_schemas_1 = require("./pooja.schemas");
 const router = (0, express_1.Router)();
 // Protect all admin endpoints with ADMIN or SUPER_ADMIN role
-router.use(auth_middleware_1.authenticate, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
+router.use(auth_middleware_1.authenticateAdmin, (0, auth_middleware_1.requireRole)('ADMIN', 'SUPER_ADMIN'));
 // Catalog Management
 router.get('/', admin_pooja_controller_1.adminPoojaController.listPoojas);
 router.post('/', (0, validate_1.validate)({ body: pooja_schemas_1.createPoojaSchema }), admin_pooja_controller_1.adminPoojaController.createPooja);

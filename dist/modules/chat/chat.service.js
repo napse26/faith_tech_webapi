@@ -30,7 +30,7 @@ class ChatService {
         const astrologer = await database_1.prisma.astrologers.findFirst({
             where: {
                 astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             },
             include: {
                 astrologer_presence: true,

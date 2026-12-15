@@ -15,7 +15,9 @@ class CustomerFollowService {
             throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
         }
         // Only active/approved astrologers can be followed
-        if (astro.onboarding_status && astro.onboarding_status !== 'APPROVED') {
+        if (astro.onboarding_status &&
+            astro.onboarding_status !== 'APPROVED' &&
+            astro.onboarding_status !== 'SELECTED') {
             throw new app_error_1.BadRequestError('Only active astrologers can be followed', 'ASTROLOGER_NOT_ACTIVE');
         }
         const existing = await database_1.prisma.customer_astrologer_follows.findUnique({

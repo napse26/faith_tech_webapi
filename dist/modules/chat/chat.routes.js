@@ -7,7 +7,7 @@ const auth_middleware_1 = require("../../common/middleware/auth.middleware");
 const validate_1 = require("../../common/middleware/validate");
 const chat_schemas_1 = require("./chat.schemas");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // 1. Request chat with an astrologer
 router.post('/requests', (0, validate_1.validate)({ body: chat_schemas_1.createChatRequestSchema }), chat_controller_1.chatController.requestChat);
 router.get('/requests/:sessionId', chat_controller_1.chatController.getSessionDetails);

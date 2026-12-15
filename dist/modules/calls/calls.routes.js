@@ -25,11 +25,10 @@ const sharedRtcTokenSchema = zod_1.z.object({
     role: zod_1.z.enum(['publisher', 'subscriber']).default('publisher').optional(),
 });
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate);
 /**
  * Shared Agora RTC Token endpoint usable by BOTH dharma-darshan-rn & astro-partner-rn.
  */
-router.post('/rtc-token', (0, validate_1.validate)({ body: sharedRtcTokenSchema }), async (req, res, next) => {
+router.post('/rtc-token', auth_middleware_1.authenticate, (0, validate_1.validate)({ body: sharedRtcTokenSchema }), async (req, res, next) => {
     try {
         const uid = req.body.uid ?? Number(req.user.userId % BigInt(2147483647));
         const data = (0, agora_token_util_1.generateAgoraRtcToken)({
@@ -48,7 +47,7 @@ router.post('/rtc-token', (0, validate_1.validate)({ body: sharedRtcTokenSchema 
 /**
  * Customer initiates an Audio or Video call -> rings astrologer:<astrologerId> via Socket.IO.
  */
-router.post('/requests', (0, validate_1.validate)({ body: createCallRequestSchema }), async (req, res, next) => {
+router.post('/requests', auth_middleware_1.authenticateCustomer, (0, validate_1.validate)({ body: createCallRequestSchema }), async (req, res, next) => {
     try {
         const customerUserId = req.user.userId;
         const astrologerIdBig = BigInt(req.body.astrologerId);
@@ -148,7 +147,7 @@ router.post('/requests', (0, validate_1.validate)({ body: createCallRequestSchem
 /**
  * Astrologer accepts ringing call -> emits call:accepted to customer + returns Agora RTC credentials.
  */
-router.post('/:sessionId/accept', async (req, res, next) => {
+router.post('/:sessionId/accept', auth_middleware_1.authenticateAstrologer, auth_middleware_1.requireSelectedAstrologer, async (req, res, next) => {
     try {
         const sessionId = String(req.params.sessionId);
         const astrologer = await database_1.prisma.astrologers.findUnique({
@@ -202,7 +201,7 @@ router.post('/:sessionId/accept', async (req, res, next) => {
 /**
  * Astrologer declines ringing call -> emits call:rejected to customer.
  */
-router.post('/:sessionId/reject', (0, validate_1.validate)({ body: callReasonSchema }), async (req, res, next) => {
+router.post('/:sessionId/reject', auth_middleware_1.authenticateAstrologer, auth_middleware_1.requireSelectedAstrologer, (0, validate_1.validate)({ body: callReasonSchema }), async (req, res, next) => {
     try {
         const sessionId = String(req.params.sessionId);
         const session = activeCalls.get(sessionId);
@@ -230,7 +229,7 @@ router.post('/:sessionId/reject', (0, validate_1.validate)({ body: callReasonSch
 /**
  * Either customer or astrologer ends the call -> emits call:ended to both parties.
  */
-router.post('/:sessionId/end', (0, validate_1.validate)({ body: callReasonSchema }), async (req, res, next) => {
+router.post('/:sessionId/end', auth_middleware_1.authenticate, (0, validate_1.validate)({ body: callReasonSchema }), async (req, res, next) => {
     try {
         const sessionId = String(req.params.sessionId);
         const reason = req.body.reason ?? 'ENDED';

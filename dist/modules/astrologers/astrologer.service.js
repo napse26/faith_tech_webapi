@@ -17,257 +17,7 @@ class AstrologerService {
         }
         return astrologer;
     }
-    // 1. APPLICATION & ONBOARDING
-    async apply(userId, dto) {
-        const existing = await database_1.prisma.astrologers.findUnique({
-            where: { user_id: userId }
-        });
-        if (existing) {
-            throw new app_error_1.BadRequestError('You have already applied or an astrologer profile already exists', 'ALREADY_APPLIED');
-        }
-        const astrologer = await database_1.prisma.$transaction(async (tx) => {
-            const created = await tx.astrologers.create({
-                data: {
-                    user_id: userId,
-                    display_name: dto.displayName,
-                    legal_name: dto.legalName,
-                    gender: dto.gender,
-                    experience_years: dto.experienceYears ?? 0,
-                    qualification: dto.qualification,
-                    about_me: dto.aboutMe,
-                    astrology_tradition: dto.astrologyTradition,
-                    city: dto.city,
-                    state: dto.state,
-                    country: dto.country ?? 'India',
-                    timezone: dto.timezone ?? 'Asia/Kolkata',
-                    onboarding_status: 'DRAFT'
-                }
-            });
-            // Seed empty KYC record
-            await tx.astrologer_kyc.create({
-                data: {
-                    astrologer_id: created.astrologer_id,
-                    verification_status: 'PENDING'
-                }
-            });
-            // Add specializations if provided
-            if (dto.specializationIds && dto.specializationIds.length > 0) {
-                await tx.astrologer_specializations.createMany({
-                    data: dto.specializationIds.map(specId => ({
-                        astrologer_id: created.astrologer_id,
-                        specialization_id: specId
-                    })),
-                    skipDuplicates: true
-                });
-            }
-            // Add languages if provided
-            if (dto.languageIds && dto.languageIds.length > 0) {
-                await tx.astrologer_languages.createMany({
-                    data: dto.languageIds.map(langId => ({
-                        astrologer_id: created.astrologer_id,
-                        language_id: langId
-                    })),
-                    skipDuplicates: true
-                });
-            }
-            // Audit status history
-            await tx.astrologer_status_history.create({
-                data: {
-                    astrologer_id: created.astrologer_id,
-                    from_status: null,
-                    to_status: 'DRAFT',
-                    actor_id: userId,
-                    actor_role: 'ASTROLOGER',
-                    reason: 'Initial application draft created'
-                }
-            });
-            return created;
-        });
-        return this.getApplication(userId);
-    }
-    async getApplication(userId) {
-        const astro = await database_1.prisma.astrologers.findUnique({
-            where: { user_id: userId },
-            include: {
-                astrologer_specializations: {
-                    include: { specializations: true }
-                },
-                astrologer_languages: {
-                    include: { languages: true }
-                },
-                astrologer_kyc: true,
-                astrologer_qualifications: true,
-                astrologer_documents: true
-            }
-        });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Astrologer application not found', 'APPLICATION_NOT_FOUND');
-        }
-        // Calculate completion score
-        let score = 0;
-        if (astro.display_name && astro.about_me)
-            score += 20;
-        if (astro.experience_years && astro.experience_years > 0)
-            score += 10;
-        if (astro.city && astro.state)
-            score += 10;
-        if (astro.astrologer_specializations.length > 0)
-            score += 20;
-        if (astro.astrologer_languages.length > 0)
-            score += 10;
-        if (astro.astrologer_documents.length > 0)
-            score += 15;
-        const kyc = astro.astrologer_kyc[0];
-        if (kyc && (kyc.pan_number || kyc.aadhaar_number || kyc.account_number || kyc.upi_id))
-            score += 15;
-        return {
-            astrologerId: astro.astrologer_id,
-            userId: astro.user_id,
-            displayName: astro.display_name,
-            legalName: astro.legal_name,
-            gender: astro.gender,
-            experienceYears: astro.experience_years,
-            qualification: astro.qualification,
-            aboutMe: astro.about_me,
-            astrologyTradition: astro.astrology_tradition,
-            city: astro.city,
-            state: astro.state,
-            country: astro.country,
-            timezone: astro.timezone,
-            onboardingStatus: astro.onboarding_status,
-            completionPercentage: Math.min(score, 100),
-            submittedAt: astro.submitted_at,
-            reviewedAt: astro.reviewed_at,
-            rejectionReason: astro.rejection_reason,
-            adminNotes: astro.admin_notes,
-            specializations: astro.astrologer_specializations.map(s => s.specializations),
-            languages: astro.astrologer_languages.map(l => l.languages),
-            qualifications: astro.astrologer_qualifications,
-            documents: astro.astrologer_documents,
-            payoutInfoProvided: Boolean(kyc?.account_number || kyc?.upi_id)
-        };
-    }
-    async updateDraft(userId, dto) {
-        const astro = await this.getAstrologerByUserId(userId);
-        if (astro.onboarding_status !== 'DRAFT' && astro.onboarding_status !== 'ACTION_REQUIRED') {
-            throw new app_error_1.BadRequestError(`Cannot edit application while in status ${astro.onboarding_status}`, 'INVALID_STATUS_FOR_EDIT');
-        }
-        await database_1.prisma.astrologers.update({
-            where: { astrologer_id: astro.astrologer_id },
-            data: {
-                display_name: dto.displayName ?? astro.display_name,
-                legal_name: dto.legalName ?? astro.legal_name,
-                gender: dto.gender ?? astro.gender,
-                experience_years: dto.experienceYears ?? astro.experience_years,
-                qualification: dto.qualification ?? astro.qualification,
-                about_me: dto.aboutMe ?? astro.about_me,
-                astrology_tradition: dto.astrologyTradition ?? astro.astrology_tradition,
-                city: dto.city ?? astro.city,
-                state: dto.state ?? astro.state,
-                country: dto.country ?? astro.country,
-                timezone: dto.timezone ?? astro.timezone,
-                updated_on: new Date()
-            }
-        });
-        return this.getApplication(userId);
-    }
-    async submitApplication(userId) {
-        const astro = await database_1.prisma.astrologers.findUnique({
-            where: { user_id: userId },
-            include: {
-                astrologer_specializations: true,
-                astrologer_documents: true
-            }
-        });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Application not found', 'APPLICATION_NOT_FOUND');
-        }
-        if (astro.onboarding_status !== 'DRAFT' && astro.onboarding_status !== 'ACTION_REQUIRED') {
-            throw new app_error_1.BadRequestError(`Cannot submit application in status ${astro.onboarding_status}`, 'INVALID_STATUS_FOR_SUBMIT');
-        }
-        // Validation of mandatory onboarding prerequisites
-        if (!astro.display_name || !astro.about_me) {
-            throw new app_error_1.BadRequestError('Display name and About Me bio are mandatory for submission', 'INCOMPLETE_PROFILE');
-        }
-        if (astro.astrologer_specializations.length === 0) {
-            throw new app_error_1.BadRequestError('At least 1 specialization is required before submitting application', 'NO_SPECIALIZATION');
-        }
-        if (astro.astrologer_documents.length === 0) {
-            throw new app_error_1.BadRequestError('At least 1 identity or qualification document must be uploaded', 'NO_DOCUMENTS');
-        }
-        const fromStatus = astro.onboarding_status;
-        const toStatus = 'SUBMITTED';
-        await database_1.prisma.$transaction(async (tx) => {
-            await tx.astrologers.update({
-                where: { astrologer_id: astro.astrologer_id },
-                data: {
-                    onboarding_status: toStatus,
-                    submitted_at: new Date(),
-                    updated_on: new Date()
-                }
-            });
-            await tx.astrologer_status_history.create({
-                data: {
-                    astrologer_id: astro.astrologer_id,
-                    from_status: fromStatus,
-                    to_status: toStatus,
-                    actor_id: userId,
-                    actor_role: 'ASTROLOGER',
-                    reason: 'Application submitted by astrologer for admin review'
-                }
-            });
-        });
-        return {
-            astrologerId: astro.astrologer_id,
-            status: toStatus,
-            submittedAt: new Date(),
-            message: 'Application submitted successfully. It is now queued for administrator review.'
-        };
-    }
-    async resubmitApplication(userId) {
-        const astro = await this.getAstrologerByUserId(userId);
-        if (astro.onboarding_status !== 'ACTION_REQUIRED') {
-            throw new app_error_1.BadRequestError('Resubmission is only allowed when status is ACTION_REQUIRED', 'NOT_ACTION_REQUIRED');
-        }
-        return this.submitApplication(userId);
-    }
-    async getApplicationStatus(userId) {
-        const astro = await this.getAstrologerByUserId(userId);
-        const history = await database_1.prisma.astrologer_status_history.findMany({
-            where: { astrologer_id: astro.astrologer_id },
-            orderBy: { created_at: 'desc' },
-            include: {
-                users: {
-                    select: {
-                        user_id: true,
-                        full_name: true,
-                        mobile_no: true
-                    }
-                }
-            }
-        });
-        return {
-            astrologerId: astro.astrologer_id,
-            onboardingStatus: astro.onboarding_status,
-            isVerified: astro.is_verified,
-            isOnline: astro.is_online,
-            isBusy: astro.is_busy,
-            submittedAt: astro.submitted_at,
-            reviewedAt: astro.reviewed_at,
-            rejectionReason: astro.rejection_reason,
-            adminNotes: astro.admin_notes,
-            statusHistory: history.map(h => ({
-                id: h.id,
-                fromStatus: h.from_status,
-                toStatus: h.to_status,
-                actorRole: h.actor_role,
-                actorName: h.users?.full_name || 'System',
-                reason: h.reason,
-                timestamp: h.created_at
-            }))
-        };
-    }
-    // 2. PROFILE & PHOTOS
+    // 1. PROFILE & PHOTOS (Onboarding application lifecycle is handled by PartnerService under /api/v1/partner/*)
     async getProfile(userId) {
         const astro = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
@@ -517,7 +267,7 @@ class AstrologerService {
     }
     async getPricing(userId) {
         const astro = await this.getAstrologerByUserId(userId);
-        const servicePricing = astro.onboarding_status === 'APPROVED'
+        const servicePricing = astro.onboarding_status === 'APPROVED' || astro.onboarding_status === 'SELECTED'
             ? await pricing_service_1.astrologerPricingService.getAstrologerCurrentPricing(userId)
             : [];
         return {
@@ -886,7 +636,7 @@ class AstrologerService {
     // 8. ONLINE STATUS & DASHBOARD
     async getOnlineStatus(userId) {
         const astro = await this.getAstrologerByUserId(userId);
-        if (astro.onboarding_status === 'APPROVED') {
+        if (astro.onboarding_status === 'APPROVED' || astro.onboarding_status === 'SELECTED') {
             const own = await presence_service_1.presenceService.getOwnPresence(userId);
             return {
                 astrologerId: astro.astrologer_id,
@@ -910,7 +660,7 @@ class AstrologerService {
     }
     async setOnlineStatus(userId, dto) {
         const astro = await this.getAstrologerByUserId(userId);
-        if (astro.onboarding_status !== 'APPROVED') {
+        if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
             throw new app_error_1.ForbiddenError('Only approved astrologers can toggle online/operational status', 'NOT_APPROVED_ASTROLOGER');
         }
         // Security rule: frontend cannot directly assign BUSY/ON_CHAT/ON_CALL
@@ -1098,7 +848,7 @@ class AstrologerService {
         return cache_1.appCache.getOrSet(cacheKey, 15, async () => {
             const skip = (page - 1) * limit;
             const where = {
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             };
             if (query.isOnline !== undefined) {
                 where.is_online = query.isOnline;
@@ -1204,7 +954,7 @@ class AstrologerService {
             const astro = await database_1.prisma.astrologers.findFirst({
                 where: {
                     astrologer_id: astrologerId,
-                    onboarding_status: 'APPROVED'
+                    onboarding_status: { in: ['APPROVED', 'SELECTED'] }
                 },
                 select: {
                     astrologer_id: true,
@@ -1257,7 +1007,7 @@ class AstrologerService {
                 database_1.prisma.astrologers.findFirst({
                     where: {
                         astrologer_id: astrologerId,
-                        onboarding_status: 'APPROVED'
+                        onboarding_status: { in: ['APPROVED', 'SELECTED'] }
                     },
                     select: { astrologer_id: true, timezone: true }
                 }),
@@ -1291,7 +1041,7 @@ class AstrologerService {
                 database_1.prisma.astrologers.findFirst({
                     where: {
                         astrologer_id: astrologerId,
-                        onboarding_status: 'APPROVED'
+                        onboarding_status: { in: ['APPROVED', 'SELECTED'] }
                     },
                     select: { astrologer_id: true }
                 }),
@@ -1427,43 +1177,6 @@ class AstrologerService {
         }
         return astro;
     }
-    async adminStartReview(astrologerId, adminUserId, dto) {
-        const astro = await database_1.prisma.astrologers.findUnique({
-            where: { astrologer_id: astrologerId }
-        });
-        if (!astro) {
-            throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
-        }
-        if (astro.onboarding_status !== 'SUBMITTED') {
-            throw new app_error_1.BadRequestError(`Cannot start review for status ${astro.onboarding_status}`, 'INVALID_STATUS');
-        }
-        await database_1.prisma.$transaction(async (tx) => {
-            await tx.astrologers.update({
-                where: { astrologer_id: astrologerId },
-                data: {
-                    onboarding_status: 'UNDER_REVIEW',
-                    reviewed_by: adminUserId,
-                    admin_notes: dto.notes ?? astro.admin_notes,
-                    updated_on: new Date()
-                }
-            });
-            await tx.astrologer_status_history.create({
-                data: {
-                    astrologer_id: astrologerId,
-                    from_status: astro.onboarding_status,
-                    to_status: 'UNDER_REVIEW',
-                    actor_id: adminUserId,
-                    actor_role: 'ADMIN',
-                    reason: dto.notes ?? 'Admin initiated application review'
-                }
-            });
-        });
-        return {
-            astrologerId,
-            status: 'UNDER_REVIEW',
-            message: 'Application is now marked as UNDER_REVIEW'
-        };
-    }
     async adminRequestChanges(astrologerId, adminUserId, dto) {
         const astro = await database_1.prisma.astrologers.findUnique({
             where: { astrologer_id: astrologerId }
@@ -1477,7 +1190,11 @@ class AstrologerService {
                 where: { astrologer_id: astrologerId },
                 data: {
                     onboarding_status: 'ACTION_REQUIRED',
+                    action_required_title: dto.actionRequiredTitle ?? 'Action Required',
+                    action_required_fields: dto.actionRequiredFields,
+                    rejection_reason: dto.notes,
                     admin_notes: reason,
+                    reviewed_by: adminUserId,
                     updated_on: new Date()
                 }
             });
@@ -1495,8 +1212,161 @@ class AstrologerService {
         return {
             astrologerId,
             status: 'ACTION_REQUIRED',
+            actionRequiredTitle: dto.actionRequiredTitle ?? 'Action Required',
+            actionRequiredFields: dto.actionRequiredFields,
             adminNotes: reason,
             message: 'Change request sent to astrologer'
+        };
+    }
+    async adminShortlistApplication(astrologerId, adminUserId, dto) {
+        const astro = await database_1.prisma.astrologers.findUnique({
+            where: { astrologer_id: astrologerId }
+        });
+        if (!astro) {
+            throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+        }
+        const scheduledAt = dto.scheduledAt
+            ? new Date(dto.scheduledAt)
+            : new Date(Date.now() + 48 * 60 * 60 * 1000);
+        const interview = await database_1.prisma.$transaction(async (tx) => {
+            await tx.astrologers.update({
+                where: { astrologer_id: astrologerId },
+                data: {
+                    onboarding_status: 'PROFILE_SHORTLISTED',
+                    reviewed_by: adminUserId,
+                    admin_notes: dto.notes ?? astro.admin_notes,
+                    updated_on: new Date()
+                }
+            });
+            const createdInterview = await tx.astrologer_interviews.create({
+                data: {
+                    astrologer_id: astrologerId,
+                    status: dto.scheduledAt ? 'SCHEDULED' : 'SHORTLISTED',
+                    scheduled_at: scheduledAt,
+                    meeting_url: dto.meetingUrl ?? null,
+                    official_caller_nos: dto.officialCallerNumbers ?? [],
+                    shortlisted_at: new Date()
+                }
+            });
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologerId,
+                    from_status: astro.onboarding_status,
+                    to_status: 'PROFILE_SHORTLISTED',
+                    actor_id: adminUserId,
+                    actor_role: 'ADMIN',
+                    reason: dto.notes ?? 'Profile shortlisted for interview'
+                }
+            });
+            return createdInterview;
+        });
+        return {
+            astrologerId,
+            status: 'PROFILE_SHORTLISTED',
+            interview: {
+                interviewId: interview.interview_id,
+                status: interview.status,
+                scheduledAt: interview.scheduled_at,
+                meetingUrl: interview.meeting_url,
+                officialCallerNumbers: interview.official_caller_nos
+            },
+            message: 'Application shortlisted for interview'
+        };
+    }
+    async adminMoveToEvaluation(astrologerId, adminUserId, dto) {
+        const astro = await database_1.prisma.astrologers.findUnique({
+            where: { astrologer_id: astrologerId },
+            include: {
+                astrologer_interviews: { orderBy: { created_at: 'desc' }, take: 1 }
+            }
+        });
+        if (!astro) {
+            throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+        }
+        await database_1.prisma.$transaction(async (tx) => {
+            await tx.astrologers.update({
+                where: { astrologer_id: astrologerId },
+                data: {
+                    onboarding_status: 'UNDER_EVALUATION',
+                    reviewed_by: adminUserId,
+                    admin_notes: dto.notes ?? astro.admin_notes,
+                    updated_on: new Date()
+                }
+            });
+            const latestInterview = astro.astrologer_interviews[0];
+            if (latestInterview) {
+                await tx.astrologer_interviews.update({
+                    where: { interview_id: latestInterview.interview_id },
+                    data: {
+                        status: 'EVALUATION_PENDING',
+                        completed_at: latestInterview.completed_at ?? new Date(),
+                        updated_at: new Date()
+                    }
+                });
+            }
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologerId,
+                    from_status: astro.onboarding_status,
+                    to_status: 'UNDER_EVALUATION',
+                    actor_id: adminUserId,
+                    actor_role: 'ADMIN',
+                    reason: dto.notes ?? 'Application moved to final evaluation'
+                }
+            });
+        });
+        return {
+            astrologerId,
+            status: 'UNDER_EVALUATION',
+            message: 'Application is now under final evaluation'
+        };
+    }
+    async adminCompleteEvaluation(astrologerId, adminUserId, dto) {
+        const astro = await database_1.prisma.astrologers.findUnique({
+            where: { astrologer_id: astrologerId },
+            include: {
+                astrologer_interviews: { orderBy: { created_at: 'desc' }, take: 1 }
+            }
+        });
+        if (!astro) {
+            throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+        }
+        await database_1.prisma.$transaction(async (tx) => {
+            await tx.astrologers.update({
+                where: { astrologer_id: astrologerId },
+                data: {
+                    onboarding_status: 'EVALUATION_COMPLETED',
+                    reviewed_by: adminUserId,
+                    admin_notes: dto.notes ?? astro.admin_notes,
+                    updated_on: new Date()
+                }
+            });
+            const latestInterview = astro.astrologer_interviews[0];
+            if (latestInterview) {
+                await tx.astrologer_interviews.update({
+                    where: { interview_id: latestInterview.interview_id },
+                    data: {
+                        status: 'CLEARED',
+                        completed_at: latestInterview.completed_at ?? new Date(),
+                        updated_at: new Date()
+                    }
+                });
+            }
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologerId,
+                    from_status: astro.onboarding_status,
+                    to_status: 'EVALUATION_COMPLETED',
+                    actor_id: adminUserId,
+                    actor_role: 'ADMIN',
+                    reason: dto.notes ?? 'Evaluation completed; waiting for final selection approval'
+                }
+            });
+        });
+        return {
+            astrologerId,
+            status: 'EVALUATION_COMPLETED',
+            message: 'Evaluation completed; application is now waiting for approval'
         };
     }
     async adminApproveApplication(astrologerId, adminUserId, dto) {
@@ -1510,11 +1380,16 @@ class AstrologerService {
             await tx.astrologers.update({
                 where: { astrologer_id: astrologerId },
                 data: {
-                    onboarding_status: 'APPROVED',
+                    onboarding_status: 'SELECTED',
                     is_verified: true,
                     verification_date: new Date(),
                     reviewed_by: adminUserId,
                     reviewed_at: new Date(),
+                    action_required_title: null,
+                    action_required_fields: [],
+                    live_welcome_acknowledged: false,
+                    go_live_approved: false,
+                    go_live_approved_at: null,
                     admin_notes: dto.notes ?? astro.admin_notes,
                     commission_percentage: dto.commissionPercentage !== undefined ? dto.commissionPercentage : astro.commission_percentage,
                     updated_on: new Date()
@@ -1539,18 +1414,74 @@ class AstrologerService {
                 data: {
                     astrologer_id: astrologerId,
                     from_status: astro.onboarding_status,
-                    to_status: 'APPROVED',
+                    to_status: 'SELECTED',
                     actor_id: adminUserId,
                     actor_role: 'ADMIN',
-                    reason: dto.notes ?? 'Application approved by administrator'
+                    reason: dto.notes ?? 'Application selected/approved by administrator'
                 }
             });
         });
         return {
             astrologerId,
-            status: 'APPROVED',
+            status: 'SELECTED',
             isVerified: true,
-            message: 'Astrologer application approved successfully'
+            goLiveApproved: false,
+            message: 'Astrologer application selected and approved successfully'
+        };
+    }
+    async adminApproveGoLive(astrologerId, adminUserId, dto) {
+        const astro = await database_1.prisma.astrologers.findUnique({
+            where: { astrologer_id: astrologerId },
+            include: { astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } } }
+        });
+        if (!astro) {
+            throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+        }
+        const now = new Date();
+        await database_1.prisma.$transaction(async (tx) => {
+            await tx.astrologers.update({
+                where: { astrologer_id: astrologerId },
+                data: {
+                    onboarding_status: 'SELECTED',
+                    is_verified: true,
+                    live_welcome_acknowledged: true,
+                    go_live_approved: true,
+                    go_live_approved_at: now,
+                    reviewed_by: adminUserId,
+                    admin_notes: dto.notes ?? astro.admin_notes,
+                    updated_on: now
+                }
+            });
+            const latestKyc = astro.astrologer_kyc[0];
+            if (latestKyc) {
+                await tx.astrologer_kyc.update({
+                    where: { astrologer_kyc_id: latestKyc.astrologer_kyc_id },
+                    data: {
+                        verification_status: 'VERIFIED',
+                        approved_by: adminUserId,
+                        approved_on: now,
+                        updated_on: now
+                    }
+                });
+            }
+            await tx.astrologer_status_history.create({
+                data: {
+                    astrologer_id: astrologerId,
+                    from_status: astro.onboarding_status,
+                    to_status: 'SELECTED',
+                    actor_id: adminUserId,
+                    actor_role: 'ADMIN',
+                    reason: dto.notes ?? 'Admin approved completed profile to go Live'
+                }
+            });
+        });
+        return {
+            astrologerId,
+            status: 'SELECTED',
+            isVerified: true,
+            goLiveApproved: true,
+            goLiveApprovedAt: now,
+            message: 'Astrologer approved to go Live on the platform'
         };
     }
     async adminRejectApplication(astrologerId, adminUserId, dto) {
@@ -1560,6 +1491,11 @@ class AstrologerService {
         if (!astro) {
             throw new app_error_1.NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
         }
+        const defaultReapplyDate = new Date();
+        defaultReapplyDate.setMonth(defaultReapplyDate.getMonth() + 3);
+        const reapplyEligibleAfter = dto.reapplyEligibleAfter
+            ? new Date(dto.reapplyEligibleAfter)
+            : defaultReapplyDate;
         await database_1.prisma.$transaction(async (tx) => {
             await tx.astrologers.update({
                 where: { astrologer_id: astrologerId },
@@ -1568,6 +1504,7 @@ class AstrologerService {
                     is_verified: false,
                     is_online: false,
                     rejection_reason: dto.reason,
+                    reapply_eligible_after: reapplyEligibleAfter,
                     admin_notes: dto.adminNotes ?? astro.admin_notes,
                     reviewed_by: adminUserId,
                     reviewed_at: new Date(),
@@ -1589,6 +1526,7 @@ class AstrologerService {
             astrologerId,
             status: 'REJECTED',
             rejectionReason: dto.reason,
+            reapplyEligibleAfter,
             message: 'Application rejected'
         };
     }
@@ -1619,6 +1557,18 @@ class AstrologerService {
                     reason: dto.reason
                 }
             });
+            // Immediately revoke all active astrologer authentication sessions
+            await tx.astrologer_sessions.updateMany({
+                where: {
+                    astrologer_id: astrologerId,
+                    revoked_at: null
+                },
+                data: {
+                    revoked_at: new Date(),
+                    fcm_token: null,
+                    updated_at: new Date()
+                }
+            });
         });
         return {
             astrologerId,
@@ -1637,7 +1587,7 @@ class AstrologerService {
             await tx.astrologers.update({
                 where: { astrologer_id: astrologerId },
                 data: {
-                    onboarding_status: 'APPROVED',
+                    onboarding_status: 'SELECTED',
                     updated_on: new Date()
                 }
             });
@@ -1645,7 +1595,7 @@ class AstrologerService {
                 data: {
                     astrologer_id: astrologerId,
                     from_status: astro.onboarding_status,
-                    to_status: 'APPROVED',
+                    to_status: 'SELECTED',
                     actor_id: adminUserId,
                     actor_role: 'ADMIN',
                     reason: 'Astrologer account reactivated by admin'
@@ -1654,7 +1604,7 @@ class AstrologerService {
         });
         return {
             astrologerId,
-            status: 'APPROVED',
+            status: 'SELECTED',
             message: 'Astrologer reactivated'
         };
     }

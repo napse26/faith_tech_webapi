@@ -8,7 +8,7 @@ const maker_checker_middleware_1 = require("../middleware/maker-checker.middlewa
 const admin_pricing_controller_1 = require("../controllers/admin-pricing.controller");
 const pricing_validator_1 = require("../validators/pricing.validator");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate, maker_checker_middleware_1.requirePricingChecker);
+router.use(auth_middleware_1.authenticateAdmin, maker_checker_middleware_1.requirePricingChecker);
 router.get('/overview', admin_pricing_controller_1.adminPricingController.getOverview);
 router.get('/history', (0, validate_1.validate)({ query: pricing_validator_1.adminPricingHistoryQuerySchema }), admin_pricing_controller_1.adminPricingController.getHistory);
 router.get('/requests', (0, validate_1.validate)({ query: pricing_validator_1.adminPricingRequestsQuerySchema }), admin_pricing_controller_1.adminPricingController.getRequests);

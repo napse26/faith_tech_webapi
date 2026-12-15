@@ -31,6 +31,15 @@ exports.partnerController = {
             next(err);
         }
     },
+    async updatePublicProfile(req, res, next) {
+        try {
+            const data = await partner_service_1.partnerService.updatePublicProfile(req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Public profile saved successfully', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
     async submitApplication(req, res, next) {
         try {
             const data = await partner_service_1.partnerService.submitApplication(req.user.userId);
@@ -44,6 +53,15 @@ exports.partnerController = {
         try {
             const data = await partner_service_1.partnerService.getApplicationStatus(req.user.userId);
             res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Application status fetched', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
+    async reapplyApplication(req, res, next) {
+        try {
+            const data = await partner_service_1.partnerService.reapplyApplication(req.user.userId);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Application reopened for re-application', req.traceId));
         }
         catch (err) {
             next(err);
@@ -89,6 +107,15 @@ exports.partnerController = {
         try {
             const data = await partner_service_1.partnerService.updateKycAndBank(req.user.userId, req.body);
             res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'KYC & bank details saved', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
+    async uploadCancelledCheque(req, res, next) {
+        try {
+            const data = await partner_service_1.partnerService.uploadCancelledCheque(req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Cancelled cheque copy uploaded successfully', req.traceId));
         }
         catch (err) {
             next(err);
