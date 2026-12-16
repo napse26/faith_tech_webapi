@@ -18,3 +18,19 @@ export const adminChangePasswordSchema = z.object({
     .min(8, 'New password must be at least 8 characters')
     .max(128),
 });
+
+export const adminForgotPasswordSchema = z.object({
+  email: z.string().trim().email('Valid email is required').max(150).toLowerCase(),
+});
+
+export const adminResetPasswordSchema = z.object({
+  token: z.string().trim().min(32, 'Invalid reset token').max(256),
+  newPassword: z
+    .string()
+    .min(10, 'Password must be at least 10 characters')
+    .max(128)
+    .regex(
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$/,
+      'Password must include uppercase, lowercase, number, and special character'
+    ),
+});

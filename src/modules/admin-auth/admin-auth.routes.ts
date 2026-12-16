@@ -5,8 +5,10 @@ import { authenticateAdmin } from '../../common/middleware/auth.middleware';
 import { adminAuthController } from './admin-auth.controller';
 import {
   adminChangePasswordSchema,
+  adminForgotPasswordSchema,
   adminLoginSchema,
   adminRefreshTokenSchema,
+  adminResetPasswordSchema,
 } from './admin-auth.schemas';
 
 const router = Router();
@@ -45,6 +47,20 @@ router.post(
   authenticateAdmin,
   validate({ body: adminChangePasswordSchema }),
   adminAuthController.changePassword
+);
+
+router.post(
+  '/forgot-password',
+  adminLoginLimiter,
+  validate({ body: adminForgotPasswordSchema }),
+  adminAuthController.forgotPassword
+);
+
+router.post(
+  '/reset-password',
+  adminLoginLimiter,
+  validate({ body: adminResetPasswordSchema }),
+  adminAuthController.resetPassword
 );
 
 export const adminAuthRoutes = router;

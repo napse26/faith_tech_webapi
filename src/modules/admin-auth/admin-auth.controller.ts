@@ -99,6 +99,52 @@ export class AdminAuthController {
       next(error);
     }
   };
+
+  /**
+   * POST /api/v1/admin/auth/forgot-password
+   */
+  public forgotPassword = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const result = await adminAuthService.forgotPassword(req.body.email, {
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      });
+      res
+        .status(200)
+        .json(createSuccessResponse(result, result.message, req.traceId));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * POST /api/v1/admin/auth/reset-password
+   */
+  public resetPassword = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const result = await adminAuthService.resetPassword(
+        req.body.token,
+        req.body.newPassword,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        }
+      );
+      res
+        .status(200)
+        .json(createSuccessResponse(result, 'Password reset successful', req.traceId));
+    } catch (error) {
+      next(error);
+    }
+  };
 }
 
 export const adminAuthController = new AdminAuthController();

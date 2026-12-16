@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { prisma } from '../../config/database';
 import {
   BadRequestError,
@@ -11,6 +12,7 @@ import { sessionService } from '../sessions/session.service';
 import { auditService } from '../audit/audit.service';
 import { adminAuditService } from '../audit/admin-audit.service';
 import { hashAdminPassword, verifyAdminPassword } from './admin-password.util';
+import { adminMailerService } from './admin-mailer.service';
 import {
   resolveAdminPermissions,
   ResolvedAdminRbac,
@@ -461,6 +463,183 @@ export class AdminAuthService {
         tx
       );
     });
+  }
+
+  /**
+   * POST /api/v1/admin/auth/forgot-password (non-enumerating, email-only per D-0008)
+   */
+  async forgotPassword(
+    email: string,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const normalizedEmail = email.trim().toLowerCase();
+    const genericResponse = {
+      message:
+        'If an active admin account exists for that email, a password reset link has been sent.',
+    };
+
+    const user = await prisma.users.findFirst({
+      where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+      include: {
+        user_roles: { include: { roles: true } },
+        admin_details: true,
+      },
+    });
+
+    if (!user) {
+      return genericResponse;
+    }
+
+    const status = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+    const isAdmin = user.user_roles.some(
+      (ur) => ur.roles?.role_name && ADMIN_PANEL_ROLES.has(ur.roles.role_name)
+    );
+    if (!isAdmin || status !== 'ACTIVE' || user.is_active === false) {
+      return genericResponse;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.admin_password_reset_tokens.updateMany({
+        where: { user_id: user.user_id, used_at: null },
+        data: { used_at: new Date() },
+      });
+
+      await tx.admin_password_reset_tokens.create({
+        data: {
+          user_id: user.user_id,
+          token_hash: tokenHash,
+          expires_at: expiresAt,
+          requested_ip: meta.ipAddress ?? null,
+        },
+      });
+
+      await adminAuditService.record(
+        {
+          adminUserId: user.user_id,
+          actorIdentifier: user.email || normalizedEmail,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.password_reset_requested',
+          entityType: 'admin_user',
+          entityId: user.user_id.toString(),
+          metadata: { expiresAt: expiresAt.toISOString() },
+        },
+        tx
+      );
+    });
+
+    const adminOrigin = (
+      process.env.FRONTEND_ADMIN_URL?.split(',')[0] || 'http://localhost:3001'
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const resetUrl = `${adminOrigin}/reset-password?token=${rawToken}`;
+
+    await adminMailerService.sendPasswordResetEmail({
+      toEmail: user.email || normalizedEmail,
+      fullName: user.full_name || 'Admin',
+      resetUrl,
+      expiresMinutes: 30,
+    });
+
+    return genericResponse;
+  }
+
+  /**
+   * POST /api/v1/admin/auth/reset-password
+   */
+  async resetPassword(
+    token: string,
+    newPassword: string,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+
+    const tokenRecord = await prisma.admin_password_reset_tokens.findUnique({
+      where: { token_hash: tokenHash },
+      include: {
+        users: {
+          include: {
+            user_roles: { include: { roles: true } },
+            admin_details: true,
+          },
+        },
+      },
+    });
+
+    if (
+      !tokenRecord ||
+      tokenRecord.used_at !== null ||
+      tokenRecord.expires_at < new Date()
+    ) {
+      throw new BadRequestError(
+        'Password reset link is invalid or has expired.',
+        'INVALID_OR_EXPIRED_RESET_TOKEN'
+      );
+    }
+
+    const user = tokenRecord.users;
+    this.assertActiveAdminUser(user);
+
+    const newHash = await hashAdminPassword(newPassword);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.users.update({
+        where: { user_id: user.user_id },
+        data: { password_hash: newHash, updated_on: new Date() },
+      });
+
+      await tx.admin_password_reset_tokens.update({
+        where: { id: tokenRecord.id },
+        data: { used_at: new Date() },
+      });
+
+      if (user.admin_details) {
+        await tx.admin_details.update({
+          where: { user_id: user.user_id },
+          data: {
+            failed_login_attempts: 0,
+            locked_until: null,
+            updated_on: new Date(),
+          },
+        });
+      }
+
+      await tx.user_sessions.updateMany({
+        where: {
+          user_id: user.user_id,
+          session_type: 'ADMIN',
+          revoked_at: null,
+        },
+        data: { revoked_at: new Date() },
+      });
+
+      await adminAuditService.record(
+        {
+          adminUserId: user.user_id,
+          actorIdentifier: user.email || user.mobile_no,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.password_reset_completed',
+          entityType: 'admin_user',
+          entityId: user.user_id.toString(),
+          metadata: { sessionsRevoked: true, lockoutCleared: true },
+        },
+        tx
+      );
+    });
+
+    return { reset: true };
   }
 }
 
