@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticateAdmin, requireRole } from '../../../common/middleware/auth.middleware';
+import { auditAdminWrites } from '../../../common/middleware/admin-audit.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { adminPresenceController } from '../controllers/admin-presence.controller';
 import {
@@ -11,7 +12,7 @@ import {
 const router = Router();
 
 // Admin RBAC protection
-router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'), auditAdminWrites('astrologers'));
 
 router.get(
   '/presence',

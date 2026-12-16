@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { adminWalletController } from './admin-wallet.controller';
 import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
+import { auditAdminWrites } from '../../common/middleware/admin-audit.middleware';
 import { validate } from '../../common/middleware/validate';
 import { adminAdjustmentSchema, reviewRefundSchema } from '../wallet/wallet.schemas';
 
 const router = Router();
 
-router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'), auditAdminWrites('wallets'));
 
 // 1. Wallets Search & Customer Management
 router.get('/wallets', adminWalletController.getWallets);

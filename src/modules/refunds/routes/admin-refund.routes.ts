@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticateAdmin, requireRole } from '../../../common/middleware/auth.middleware';
+import { auditAdminWrites } from '../../../common/middleware/admin-audit.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { refundController } from '../controllers/refund.controller';
 import {
@@ -14,7 +15,7 @@ import {
 
 const router = Router();
 
-router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'));
+router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN', 'FINANCE_ADMIN'), auditAdminWrites('refunds'));
 
 // Configuration endpoints (MUST precede /:refundId!)
 router.get('/configuration', refundController.getConfiguration);
