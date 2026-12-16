@@ -6,7 +6,11 @@ import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/err
 import { logger } from '../../common/utils/logger';
 import { refundService } from '../refunds/services/refund.service';
 import { env } from '../../config/env';
-import { verifyRazorpayWebhookSignature } from '../../integrations/razorpay/razorpay.client';
+import {
+  getRazorpayClient,
+  isRazorpayConfigured,
+  verifyRazorpayWebhookSignature
+} from '../../integrations/razorpay/razorpay.client';
 
 function isAdminRequest(req: Request): boolean {
   const roles = req.user?.roles || (req.user?.role ? [req.user.role] : []);
@@ -34,7 +38,7 @@ export class PaymentController {
   async getOrder(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const orderId = (req.params.id as string).trim();
-      const order = await prisma.payment_orders.findFirst({
+      let order = await prisma.payment_orders.findFirst({
         where: {
           OR: [{ order_id: orderId }, { gateway_order_id: orderId }]
         }
@@ -46,6 +50,41 @@ export class PaymentController {
 
       if (!isAdminRequest(req) && order.user_id !== req.user!.userId) {
         throw new ForbiddenError('Payment order does not belong to this user', 'ORDER_ACCESS_DENIED');
+      }
+
+      // Pull fallback from Razorpay API if order is still PENDING (handles delayed/missed webhooks on app crash)
+      if (
+        order.status === 'PENDING' &&
+        order.gateway_order_id?.startsWith('order_') &&
+        isRazorpayConfigured()
+      ) {
+        try {
+          const razorpay = getRazorpayClient();
+          const paymentsPage = await razorpay.orders.fetchPayments(order.gateway_order_id);
+          const items = Array.isArray(paymentsPage?.items) ? paymentsPage.items : [];
+          const captured = items.find((p) => p.status === 'captured' && p.id);
+          if (captured) {
+            const amountRupees =
+              typeof captured.amount === 'number' && captured.amount > 0
+                ? captured.amount / 100
+                : undefined;
+            await walletService.verifyTopupPayment(order.user_id, {
+              orderId: order.order_id,
+              paymentId: String(captured.id),
+              amount: amountRupees,
+              idempotencyKey: `poll:${captured.id}`,
+              skipSignatureCheck: true
+            });
+            const refreshed = await prisma.payment_orders.findUnique({
+              where: { order_id: order.order_id }
+            });
+            if (refreshed) {
+              order = refreshed;
+            }
+          }
+        } catch (pullErr) {
+          logger.warn({ orderId: order.order_id, pullErr }, 'Razorpay order pull fallback skipped');
+        }
       }
 
       const notesObj =
@@ -256,24 +295,62 @@ export class PaymentController {
         }
       }
 
-      // Extract payment details if capture event
-      const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;
+      // Extract payment details for capture / order.paid / failure events
+      const normalizedEvent = String(eventType).toLowerCase();
+      const payloadData =
+        req.body?.payload?.payment?.entity ||
+        req.body?.payload?.order?.entity ||
+        req.body?.data ||
+        req.body;
       const orderId =
         payloadData?.order_id ||
         payloadData?.gateway_order_id ||
+        (normalizedEvent === 'order.paid' ? payloadData?.id : undefined) ||
         payloadData?.notes?.orderId ||
         req.body?.order_id ||
         req.body?.orderId;
       const paymentId =
-        payloadData?.id ||
+        req.body?.payload?.payment?.entity?.id ||
         payloadData?.payment_id ||
         payloadData?.gateway_payment_id ||
+        (normalizedEvent !== 'order.paid' ? payloadData?.id : undefined) ||
         req.body?.payment_id ||
         req.body?.paymentId;
       const amountPaise = payloadData?.amount || 0;
       const amountRupees = amountPaise > 0 ? amountPaise / 100 : Number(req.body?.amount || 0);
 
-      if (orderId && paymentId) {
+      if (normalizedEvent === 'payment.failed' && orderId) {
+        const order = await prisma.payment_orders.findFirst({
+          where: {
+            OR: [{ order_id: String(orderId) }, { gateway_order_id: String(orderId) }]
+          }
+        });
+
+        if (order && order.status === 'PENDING') {
+          const existingNotes =
+            order.notes && typeof order.notes === 'object' && !Array.isArray(order.notes)
+              ? (order.notes as Record<string, unknown>)
+              : {};
+          await prisma.payment_orders.update({
+            where: { order_id: order.order_id },
+            data: {
+              status: 'FAILED',
+              notes: {
+                ...existingNotes,
+                failedPaymentId: paymentId ? String(paymentId) : undefined,
+                failureReason:
+                  payloadData?.error_description ||
+                  payloadData?.error_reason ||
+                  'Payment failed at gateway'
+              }
+            }
+          });
+        }
+      } else if (
+        (normalizedEvent === 'payment.captured' || normalizedEvent === 'order.paid') &&
+        orderId &&
+        paymentId
+      ) {
         const order = await prisma.payment_orders.findFirst({
           where: {
             OR: [{ order_id: String(orderId) }, { gateway_order_id: String(orderId) }]

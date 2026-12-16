@@ -1083,7 +1083,15 @@ export class WalletService {
    * 16. POST /api/v1/payments/orders: Create Payment Order
    */
   async createTopupOrder(userId: bigint, dto: CreateTopupOrderDto) {
-    const wallet = await this.getOrCreateWallet(userId);
+    const [wallet, plan, limits] = await Promise.all([
+      this.getOrCreateWallet(userId),
+      dto.planId
+        ? prisma.wallet_recharge_plans.findUnique({
+            where: { plan_id: dto.planId },
+          })
+        : Promise.resolve(null),
+      this.getLimits(),
+    ]);
 
     if (wallet.status === 'BLOCKED') {
       throw new ForbiddenError('Wallet is currently blocked. Recharge is disabled.', 'WALLET_BLOCKED');
@@ -1094,9 +1102,6 @@ export class WalletService {
     let planId: string | null = null;
 
     if (dto.planId) {
-      const plan = await prisma.wallet_recharge_plans.findUnique({
-        where: { plan_id: dto.planId }
-      });
       if (!plan || !plan.is_active) {
         throw new NotFoundError('Selected recharge plan is not active or not found', 'PLAN_NOT_FOUND');
       }
@@ -1109,7 +1114,6 @@ export class WalletService {
       throw new BadRequestError('Top-up amount must be greater than zero', 'INVALID_AMOUNT');
     }
 
-    const limits = await this.getLimits();
     if (amount < limits.min_recharge_amount) {
       throw new BadRequestError(`Minimum recharge amount is ₹${limits.min_recharge_amount}`, 'AMOUNT_BELOW_MINIMUM');
     }
