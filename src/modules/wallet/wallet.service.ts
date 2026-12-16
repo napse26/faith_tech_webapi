@@ -203,9 +203,36 @@ export class WalletService {
   }
 
   /**
-   * 4. Atomic Credit with Double-Entry Accounting
+   * Acquires a PostgreSQL row-level exclusive lock (SELECT ... FOR UPDATE) on the primary wallets row
+   * inside an interactive Prisma transaction, serializing concurrent credits/debits/holds on the same wallet.
    */
-  async credit(input: WalletMutationInput): Promise<WalletMutationResult> {
+  private async lockWalletRow(tx: Prisma.TransactionClient, walletId: bigint) {
+    if (typeof (tx as any).$queryRaw === 'function') {
+      const rows = await tx.$queryRaw<
+        Array<{
+          wallet_id: bigint;
+          balance: Prisma.Decimal | null;
+          held_balance: Prisma.Decimal | null;
+          status: string | null;
+        }>
+      >`SELECT wallet_id, balance, held_balance, status FROM wallets WHERE wallet_id = ${walletId} FOR UPDATE`;
+      if (!rows || rows.length === 0) {
+        throw new NotFoundError('Wallet not found', 'WALLET_NOT_FOUND');
+      }
+      return rows[0];
+    }
+    return tx.wallets.findUniqueOrThrow({ where: { wallet_id: walletId } });
+  }
+
+  /**
+   * Executes an atomic double-entry wallet credit within an already-open Prisma transaction,
+   * locking the wallets row with SELECT ... FOR UPDATE.
+   */
+  private async creditInTx(
+    tx: Prisma.TransactionClient,
+    walletId: bigint,
+    input: WalletMutationInput
+  ): Promise<WalletMutationResult> {
     const {
       userId,
       amount,
@@ -222,9 +249,8 @@ export class WalletService {
       throw new BadRequestError('Credit amount must be greater than zero', 'INVALID_AMOUNT');
     }
 
-    // Idempotency check
     if (idempotencyKey) {
-      const existingRecord = await prisma.wallet_idempotency_records.findUnique({
+      const existingRecord = await tx.wallet_idempotency_records.findUnique({
         where: {
           user_id_idempotency_key: {
             user_id: userId,
@@ -232,372 +258,135 @@ export class WalletService {
           }
         }
       });
-
       if (existingRecord && existingRecord.status === 'SUCCEEDED' && existingRecord.response_json) {
-        return existingRecord.response_json as unknown as WalletMutationResult;
-      }
-    }
-
-    const wallet = await this.getOrCreateWallet(userId);
-
-    const result = await prisma.$transaction(
-      async (tx) => {
-        // Re-fetch current balances in parallel
-        const [currentWallet, currentAccount] = await Promise.all([
-          tx.wallets.findUniqueOrThrow({
-            where: { wallet_id: wallet.wallet_id }
-          }),
-          tx.wallet_accounts.findUnique({
-            where: {
-              wallet_id_account_type: {
-                wallet_id: wallet.wallet_id,
-                account_type: targetAccountType
-              }
-            }
-          })
-        ]);
-
-        const balanceBefore = Number(currentWallet.balance ?? 0);
-        const balanceAfter = Number((balanceBefore + amount).toFixed(2));
-        const accBalanceBefore = Number(currentAccount?.balance ?? 0);
-        const accBalanceAfter = Number((accBalanceBefore + amount).toFixed(2));
-        const now = new Date();
-
-        // 1-4. Update sub-account, wallet balance, user mirror, and create transaction in parallel
-        const accountOp = currentAccount
-          ? tx.wallet_accounts.update({
-              where: { account_id: currentAccount.account_id },
-              data: { balance: accBalanceAfter, updated_at: now }
-            })
-          : tx.wallet_accounts.create({
-              data: {
-                wallet_id: wallet.wallet_id,
-                account_type: targetAccountType,
-                balance: amount,
-                currency: 'INR',
-                status: 'ACTIVE'
-              }
-            });
-
-        const [, , , txn] = await Promise.all([
-          accountOp,
-          tx.wallets.update({
-            where: { wallet_id: wallet.wallet_id },
-            data: { balance: balanceAfter, updated_at: now }
-          }),
-          tx.users.update({
-            where: { user_id: userId },
-            data: { wallet_balance: balanceAfter }
-          }),
-          tx.wallet_transactions.create({
-            data: {
-              wallet_id: wallet.wallet_id,
-              transaction_type: transactionType,
-              amount,
-              reference_no: referenceNo,
-              reference_type: referenceType,
-              reference_id: referenceId,
-              idempotency_key: idempotencyKey,
-              status: 'SUCCESS',
-              currency: 'INR',
-              balance_before: balanceBefore,
-              balance_after: balanceAfter,
-              remarks: remarks || `Wallet credit of ₹${amount}`
-            }
-          })
-        ]);
-
-        // 5-7. Allocation, double-entry ledger, and idempotency record in parallel
-        const journalId = `JRN_CR_${txn.wallet_transaction_id}_${Date.now()}`;
-        let debitAccountCode: any = 'GATEWAY_CLEARING';
-        let creditAccountCode: any = 'CUSTOMER_REAL_WALLET';
-
-        if (targetAccountType === 'PROMOTIONAL') {
-          debitAccountCode = 'PROMOTIONAL_EXPENSE';
-          creditAccountCode = 'CUSTOMER_PROMO_WALLET';
-        } else if (targetAccountType === 'REFUND') {
-          debitAccountCode = 'REFUND_EXPENSE';
-          creditAccountCode = 'CUSTOMER_REFUND_WALLET';
-        }
-
-        const mutationResult: WalletMutationResult = {
-          walletId: Number(wallet.wallet_id),
-          transactionId: Number(txn.wallet_transaction_id),
-          balanceBefore,
-          balanceAfter,
-          amount,
-          transactionType,
-          referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
-          duplicate: false,
-          allocations: [{ accountType: targetAccountType, amount }]
+        return {
+          ...(existingRecord.response_json as unknown as WalletMutationResult),
+          duplicate: true
         };
-
-        const postOps: Promise<any>[] = [
-          tx.wallet_transaction_allocations.create({
-            data: {
-              wallet_transaction_id: txn.wallet_transaction_id,
-              account_type: targetAccountType,
-              amount
-            }
-          }),
-          walletLedgerService.recordJournal(tx, {
-            walletId: wallet.wallet_id,
-            walletTransactionId: txn.wallet_transaction_id,
-            journalId,
-            entries: [
-              {
-                accountCode: debitAccountCode,
-                entryType: 'DEBIT',
-                amount,
-                currency: 'INR',
-                narration: `Source funding for ${targetAccountType.toLowerCase()} wallet credit`
-              },
-              {
-                accountCode: creditAccountCode,
-                entryType: 'CREDIT',
-                amount,
-                currency: 'INR',
-                narration: `Customer ${targetAccountType.toLowerCase()} wallet liability credited`
-              }
-            ]
-          })
-        ];
-
-        if (idempotencyKey) {
-          postOps.push(
-            tx.wallet_idempotency_records.upsert({
-              where: {
-                user_id_idempotency_key: {
-                  user_id: userId,
-                  idempotency_key: idempotencyKey
-                }
-              },
-              create: {
-                user_id: userId,
-                idempotency_key: idempotencyKey,
-                operation_type: 'CREDIT',
-                wallet_transaction_id: txn.wallet_transaction_id,
-                status: 'SUCCEEDED',
-                response_json: mutationResult as any
-              },
-              update: {
-                status: 'SUCCEEDED',
-                wallet_transaction_id: txn.wallet_transaction_id,
-                response_json: mutationResult as any
-              }
-            })
-          );
-        }
-
-        await Promise.all(postOps);
-
-        return mutationResult;
-      },
-      { maxWait: 10000, timeout: 20000 }
-    );
-
-    await this.invalidateWalletCache(userId);
-    return result;
-  }
-
-  /**
-   * 5. Atomic Debit with Configurable Prioritized Consumption
-   * Default Priority: Promotional -> Refund -> Real
-   */
-  async debit(input: WalletMutationInput): Promise<WalletMutationResult> {
-    const {
-      userId,
-      amount,
-      transactionType,
-      referenceNo,
-      referenceType = 'CONSULTATION',
-      referenceId,
-      idempotencyKey,
-      remarks
-    } = input;
-
-    if (amount <= 0) {
-      throw new BadRequestError('Debit amount must be greater than zero', 'INVALID_AMOUNT');
+      }
     }
 
-    // Idempotency check
-    if (idempotencyKey) {
-      const existingRecord = await prisma.wallet_idempotency_records.findUnique({
-        where: {
-          user_id_idempotency_key: {
-            user_id: userId,
-            idempotency_key: idempotencyKey
+    const currentWallet = await this.lockWalletRow(tx, walletId);
+    const currentAccount = await tx.wallet_accounts.findUnique({
+      where: {
+        wallet_id_account_type: {
+          wallet_id: walletId,
+          account_type: targetAccountType
+        }
+      }
+    });
+
+    const amountDec = new Prisma.Decimal(amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const balanceBeforeDec = new Prisma.Decimal(currentWallet.balance ?? 0).toDecimalPlaces(2);
+    const balanceAfterDec = balanceBeforeDec.add(amountDec).toDecimalPlaces(2);
+    const accBalanceBeforeDec = new Prisma.Decimal(currentAccount?.balance ?? 0).toDecimalPlaces(2);
+    const accBalanceAfterDec = accBalanceBeforeDec.add(amountDec).toDecimalPlaces(2);
+    const balanceBefore = balanceBeforeDec.toNumber();
+    const balanceAfter = balanceAfterDec.toNumber();
+    const normalizedAmount = amountDec.toNumber();
+    const now = new Date();
+
+    const accountOp = currentAccount
+      ? tx.wallet_accounts.update({
+          where: { account_id: currentAccount.account_id },
+          data: { balance: accBalanceAfterDec, updated_at: now }
+        })
+      : tx.wallet_accounts.create({
+          data: {
+            wallet_id: walletId,
+            account_type: targetAccountType,
+            balance: amountDec,
+            currency: 'INR',
+            status: 'ACTIVE'
           }
-        }
-      });
+        });
 
-      if (existingRecord && existingRecord.status === 'SUCCEEDED' && existingRecord.response_json) {
-        return existingRecord.response_json as unknown as WalletMutationResult;
-      }
-    }
-
-    const wallet = await this.getOrCreateWallet(userId);
-
-    const result = await prisma.$transaction(async (tx) => {
-      // Re-fetch current balances
-      const currentWallet = await tx.wallets.findUniqueOrThrow({
-        where: { wallet_id: wallet.wallet_id }
-      });
-
-      const accounts = await tx.wallet_accounts.findMany({
-        where: { wallet_id: wallet.wallet_id }
-      });
-
-      const promoAcc = accounts.find(a => a.account_type === 'PROMOTIONAL');
-      const refundAcc = accounts.find(a => a.account_type === 'REFUND');
-      const realAcc = accounts.find(a => a.account_type === 'REAL');
-
-      const promoBal = Number(promoAcc?.balance ?? 0);
-      const refundBal = Number(refundAcc?.balance ?? 0);
-      const realBal = Number(realAcc?.balance ?? 0);
-
-      const totalBal = Number((promoBal + refundBal + realBal).toFixed(2));
-      const heldBal = Number(currentWallet.held_balance ?? 0);
-      const availableBal = Number(Math.max(0, totalBal - heldBal).toFixed(2));
-
-      if (availableBal < amount) {
-        throw new BadRequestError(
-          `Insufficient wallet balance. Available: ₹${availableBal.toFixed(2)}, Required: ₹${amount.toFixed(2)}`,
-          'INSUFFICIENT_BALANCE'
-        );
-      }
-
-      // Prioritized Consumption: PROMOTIONAL -> REFUND -> REAL
-      let remainingToDeduct = amount;
-      const allocations: Array<{ accountType: WalletAccountType; amount: number; accountId?: string }> = [];
-
-      // 1. Deduct from Promotional
-      if (promoBal > 0 && remainingToDeduct > 0) {
-        const deductPromo = Math.min(promoBal, remainingToDeduct);
-        allocations.push({ accountType: 'PROMOTIONAL', amount: Number(deductPromo.toFixed(2)), accountId: promoAcc?.account_id });
-        remainingToDeduct = Number((remainingToDeduct - deductPromo).toFixed(2));
-      }
-
-      // 2. Deduct from Refund
-      if (refundBal > 0 && remainingToDeduct > 0) {
-        const deductRefund = Math.min(refundBal, remainingToDeduct);
-        allocations.push({ accountType: 'REFUND', amount: Number(deductRefund.toFixed(2)), accountId: refundAcc?.account_id });
-        remainingToDeduct = Number((remainingToDeduct - deductRefund).toFixed(2));
-      }
-
-      // 3. Deduct from Real
-      if (remainingToDeduct > 0) {
-        const deductReal = remainingToDeduct;
-        allocations.push({ accountType: 'REAL', amount: Number(deductReal.toFixed(2)), accountId: realAcc?.account_id });
-        remainingToDeduct = 0;
-      }
-
-      // Apply sub-account deductions
-      for (const alloc of allocations) {
-        if (alloc.accountId) {
-          await tx.wallet_accounts.update({
-            where: { account_id: alloc.accountId },
-            data: {
-              balance: { decrement: alloc.amount },
-              updated_at: new Date()
-            }
-          });
-        }
-      }
-
-      const balanceBefore = Number(currentWallet.balance ?? 0);
-      const balanceAfter = Number((balanceBefore - amount).toFixed(2));
-
-      // Update primary wallet
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: { balance: balanceAfter, updated_at: new Date() }
-      });
-
-      // Update user mirror
-      await tx.users.update({
+    const [, , , txn] = await Promise.all([
+      accountOp,
+      tx.wallets.update({
+        where: { wallet_id: walletId },
+        data: { balance: balanceAfterDec, updated_at: now }
+      }),
+      tx.users.update({
         where: { user_id: userId },
-        data: { wallet_balance: balanceAfter }
-      });
-
-      // Insert transaction record
-      const txn = await tx.wallet_transactions.create({
+        data: { wallet_balance: balanceAfterDec }
+      }),
+      tx.wallet_transactions.create({
         data: {
-          wallet_id: wallet.wallet_id,
+          wallet_id: walletId,
           transaction_type: transactionType,
-          amount,
+          amount: amountDec,
           reference_no: referenceNo,
           reference_type: referenceType,
           reference_id: referenceId,
           idempotency_key: idempotencyKey,
           status: 'SUCCESS',
           currency: 'INR',
-          balance_before: balanceBefore,
-          balance_after: balanceAfter,
-          remarks: remarks || `Wallet debit of ₹${amount}`
+          balance_before: balanceBeforeDec,
+          balance_after: balanceAfterDec,
+          remarks: remarks || `Wallet credit of ₹${normalizedAmount}`
         }
-      });
+      })
+    ]);
 
-      // Insert allocation records
-      for (const alloc of allocations) {
-        await tx.wallet_transaction_allocations.create({
-          data: {
-            wallet_transaction_id: txn.wallet_transaction_id,
-            account_type: alloc.accountType,
-            amount: alloc.amount
-          }
-        });
-      }
+    const journalId = `JRN_CR_${txn.wallet_transaction_id}_${Date.now()}`;
+    let debitAccountCode: any = 'GATEWAY_CLEARING';
+    let creditAccountCode: any = 'CUSTOMER_REAL_WALLET';
 
-      // Record double-entry balanced ledger entries
-      const journalId = `JRN_DB_${txn.wallet_transaction_id}_${Date.now()}`;
-      const journalEntries: any[] = [];
+    if (targetAccountType === 'PROMOTIONAL') {
+      debitAccountCode = 'PROMOTIONAL_EXPENSE';
+      creditAccountCode = 'CUSTOMER_PROMO_WALLET';
+    } else if (targetAccountType === 'REFUND') {
+      debitAccountCode = 'REFUND_EXPENSE';
+      creditAccountCode = 'CUSTOMER_REFUND_WALLET';
+    }
 
-      for (const alloc of allocations) {
-        let accountCode: any = 'CUSTOMER_REAL_WALLET';
-        if (alloc.accountType === 'PROMOTIONAL') accountCode = 'CUSTOMER_PROMO_WALLET';
-        if (alloc.accountType === 'REFUND') accountCode = 'CUSTOMER_REFUND_WALLET';
+    const mutationResult: WalletMutationResult = {
+      walletId: Number(walletId),
+      transactionId: Number(txn.wallet_transaction_id),
+      balanceBefore,
+      balanceAfter,
+      amount: normalizedAmount,
+      transactionType,
+      referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
+      duplicate: false,
+      allocations: [{ accountType: targetAccountType, amount: normalizedAmount }]
+    };
 
-        journalEntries.push({
-          accountCode,
-          entryType: 'DEBIT',
-          amount: alloc.amount,
-          currency: 'INR',
-          narration: `Customer ${alloc.accountType.toLowerCase()} wallet debited for consultation`
-        });
-      }
-
-      // Credit Astrologer Payable / Platform Clearing
-      journalEntries.push({
-        accountCode: 'ASTROLOGER_PAYABLE',
-        entryType: 'CREDIT',
-        amount,
-        currency: 'INR',
-        narration: `Payable allocated for service transaction ${referenceNo || txn.wallet_transaction_id}`
-      });
-
-      await walletLedgerService.recordJournal(tx, {
-        walletId: wallet.wallet_id,
+    const postOps: Promise<any>[] = [
+      tx.wallet_transaction_allocations.create({
+        data: {
+          wallet_transaction_id: txn.wallet_transaction_id,
+          account_type: targetAccountType,
+          amount: amountDec
+        }
+      }),
+      walletLedgerService.recordJournal(tx, {
+        walletId,
         walletTransactionId: txn.wallet_transaction_id,
         journalId,
-        entries: journalEntries
-      });
+        entries: [
+          {
+            accountCode: debitAccountCode,
+            entryType: 'DEBIT',
+            amount: normalizedAmount,
+            currency: 'INR',
+            narration: `Source funding for ${targetAccountType.toLowerCase()} wallet credit`
+          },
+          {
+            accountCode: creditAccountCode,
+            entryType: 'CREDIT',
+            amount: normalizedAmount,
+            currency: 'INR',
+            narration: `Customer ${targetAccountType.toLowerCase()} wallet liability credited`
+          }
+        ]
+      })
+    ];
 
-      const mutationResult: WalletMutationResult = {
-        walletId: Number(wallet.wallet_id),
-        transactionId: Number(txn.wallet_transaction_id),
-        balanceBefore,
-        balanceAfter,
-        amount,
-        transactionType,
-        referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
-        duplicate: false,
-        allocations: allocations.map(a => ({ accountType: a.accountType, amount: a.amount }))
-      };
-
-      // Store idempotency record
-      if (idempotencyKey) {
-        await tx.wallet_idempotency_records.upsert({
+    if (idempotencyKey) {
+      postOps.push(
+        tx.wallet_idempotency_records.upsert({
           where: {
             user_id_idempotency_key: {
               user_id: userId,
@@ -607,7 +396,7 @@ export class WalletService {
           create: {
             user_id: userId,
             idempotency_key: idempotencyKey,
-            operation_type: 'DEBIT',
+            operation_type: 'CREDIT',
             wallet_transaction_id: txn.wallet_transaction_id,
             status: 'SUCCEEDED',
             response_json: mutationResult as any
@@ -617,15 +406,330 @@ export class WalletService {
             wallet_transaction_id: txn.wallet_transaction_id,
             response_json: mutationResult as any
           }
-        });
-      }
+        })
+      );
+    }
 
-      return mutationResult;
-    },
-    { maxWait: 10000, timeout: 20000 }
+    await Promise.all(postOps);
+    return mutationResult;
+  }
+
+  /**
+   * 4. Atomic Credit with Double-Entry Accounting
+   */
+  async credit(input: WalletMutationInput): Promise<WalletMutationResult> {
+    if (input.amount <= 0) {
+      throw new BadRequestError('Credit amount must be greater than zero', 'INVALID_AMOUNT');
+    }
+
+    if (input.idempotencyKey) {
+      const existingRecord = await prisma.wallet_idempotency_records.findUnique({
+        where: {
+          user_id_idempotency_key: {
+            user_id: input.userId,
+            idempotency_key: input.idempotencyKey
+          }
+        }
+      });
+
+      if (existingRecord && existingRecord.status === 'SUCCEEDED' && existingRecord.response_json) {
+        return existingRecord.response_json as unknown as WalletMutationResult;
+      }
+    }
+
+    const wallet = await this.getOrCreateWallet(input.userId);
+
+    const result = await prisma.$transaction(
+      async (tx) => this.creditInTx(tx, wallet.wallet_id, input),
+      { maxWait: 10000, timeout: 20000 }
     );
 
-    await this.invalidateWalletCache(userId);
+    await this.invalidateWalletCache(input.userId);
+    return result;
+  }
+
+  /**
+   * Executes an atomic double-entry wallet debit within an already-open Prisma transaction:
+   * - Acquires row-level lock (SELECT ... FOR UPDATE) on wallets
+   * - Rejects debits when wallet.status !== 'ACTIVE' (WALLET_BLOCKED)
+   * - Supports explicit targetAccountType (e.g., adminDebit targeting REAL/PROMOTIONAL/REFUND)
+   *   or default priority consumption (PROMOTIONAL -> REFUND -> REAL).
+   */
+  private async debitInTx(
+    tx: Prisma.TransactionClient,
+    walletId: bigint,
+    input: WalletMutationInput
+  ): Promise<WalletMutationResult> {
+    const {
+      userId,
+      amount,
+      transactionType,
+      referenceNo,
+      referenceType = 'CONSULTATION',
+      referenceId,
+      idempotencyKey,
+      remarks,
+      targetAccountType
+    } = input;
+
+    if (amount <= 0) {
+      throw new BadRequestError('Debit amount must be greater than zero', 'INVALID_AMOUNT');
+    }
+
+    if (idempotencyKey) {
+      const existingRecord = await tx.wallet_idempotency_records.findUnique({
+        where: {
+          user_id_idempotency_key: {
+            user_id: userId,
+            idempotency_key: idempotencyKey
+          }
+        }
+      });
+      if (existingRecord && existingRecord.status === 'SUCCEEDED' && existingRecord.response_json) {
+        return {
+          ...(existingRecord.response_json as unknown as WalletMutationResult),
+          duplicate: true
+        };
+      }
+    }
+
+    const currentWallet = await this.lockWalletRow(tx, walletId);
+
+    if ((currentWallet.status || 'ACTIVE') !== 'ACTIVE') {
+      throw new ForbiddenError(
+        'Wallet is currently blocked. Debits and holds are disabled.',
+        'WALLET_BLOCKED'
+      );
+    }
+
+    const accounts = await tx.wallet_accounts.findMany({
+      where: { wallet_id: walletId }
+    });
+
+    const promoAcc = accounts.find((a) => a.account_type === 'PROMOTIONAL');
+    const refundAcc = accounts.find((a) => a.account_type === 'REFUND');
+    const realAcc = accounts.find((a) => a.account_type === 'REAL');
+
+    const amountDec = new Prisma.Decimal(amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const promoBalDec = new Prisma.Decimal(promoAcc?.balance ?? 0).toDecimalPlaces(2);
+    const refundBalDec = new Prisma.Decimal(refundAcc?.balance ?? 0).toDecimalPlaces(2);
+    const realBalDec = new Prisma.Decimal(realAcc?.balance ?? 0).toDecimalPlaces(2);
+
+    const totalBalDec = promoBalDec.add(refundBalDec).add(realBalDec).toDecimalPlaces(2);
+    const heldBalDec = new Prisma.Decimal(currentWallet.held_balance ?? 0).toDecimalPlaces(2);
+    const rawAvailableDec = totalBalDec.sub(heldBalDec);
+    const availableBalDec = rawAvailableDec.gt(0) ? rawAvailableDec : new Prisma.Decimal(0);
+
+    if (availableBalDec.lt(amountDec)) {
+      throw new BadRequestError(
+        `Insufficient wallet balance. Available: ₹${availableBalDec.toFixed(2)}, Required: ₹${amountDec.toFixed(2)}`,
+        'INSUFFICIENT_BALANCE'
+      );
+    }
+
+    const allocations: Array<{ accountType: WalletAccountType; amount: Prisma.Decimal; accountId?: string }> = [];
+
+    if (targetAccountType) {
+      const targetAcc = accounts.find((a) => a.account_type === targetAccountType);
+      const targetBalDec = new Prisma.Decimal(targetAcc?.balance ?? 0).toDecimalPlaces(2);
+      if (!targetAcc || targetBalDec.lt(amountDec)) {
+        throw new BadRequestError(
+          `Insufficient ${targetAccountType} wallet sub-account balance. Available: ₹${targetBalDec.toFixed(2)}, Required: ₹${amountDec.toFixed(2)}`,
+          'INSUFFICIENT_SUBACCOUNT_BALANCE'
+        );
+      }
+      allocations.push({
+        accountType: targetAccountType,
+        amount: amountDec,
+        accountId: targetAcc.account_id
+      });
+    } else {
+      // Prioritized Consumption: PROMOTIONAL -> REFUND -> REAL
+      let remainingDec = amountDec;
+
+      if (promoBalDec.gt(0) && remainingDec.gt(0)) {
+        const deductPromo = Prisma.Decimal.min(promoBalDec, remainingDec).toDecimalPlaces(2);
+        allocations.push({ accountType: 'PROMOTIONAL', amount: deductPromo, accountId: promoAcc?.account_id });
+        remainingDec = remainingDec.sub(deductPromo).toDecimalPlaces(2);
+      }
+
+      if (refundBalDec.gt(0) && remainingDec.gt(0)) {
+        const deductRefund = Prisma.Decimal.min(refundBalDec, remainingDec).toDecimalPlaces(2);
+        allocations.push({ accountType: 'REFUND', amount: deductRefund, accountId: refundAcc?.account_id });
+        remainingDec = remainingDec.sub(deductRefund).toDecimalPlaces(2);
+      }
+
+      if (remainingDec.gt(0)) {
+        if (!realAcc || realBalDec.lt(remainingDec)) {
+          throw new BadRequestError(
+            `Insufficient REAL wallet sub-account balance. Available: ₹${realBalDec.toFixed(2)}, Required: ₹${remainingDec.toFixed(2)}`,
+            'INSUFFICIENT_BALANCE'
+          );
+        }
+        allocations.push({ accountType: 'REAL', amount: remainingDec, accountId: realAcc.account_id });
+        remainingDec = new Prisma.Decimal(0);
+      }
+    }
+
+    const now = new Date();
+    for (const alloc of allocations) {
+      if (alloc.accountId) {
+        await tx.wallet_accounts.update({
+          where: { account_id: alloc.accountId },
+          data: {
+            balance: { decrement: alloc.amount },
+            updated_at: now
+          }
+        });
+      }
+    }
+
+    const balanceBeforeDec = new Prisma.Decimal(currentWallet.balance ?? 0).toDecimalPlaces(2);
+    const balanceAfterDec = balanceBeforeDec.sub(amountDec).toDecimalPlaces(2);
+    const balanceBefore = balanceBeforeDec.toNumber();
+    const balanceAfter = balanceAfterDec.toNumber();
+    const normalizedAmount = amountDec.toNumber();
+
+    await tx.wallets.update({
+      where: { wallet_id: walletId },
+      data: { balance: balanceAfterDec, updated_at: now }
+    });
+
+    await tx.users.update({
+      where: { user_id: userId },
+      data: { wallet_balance: balanceAfterDec }
+    });
+
+    const txn = await tx.wallet_transactions.create({
+      data: {
+        wallet_id: walletId,
+        transaction_type: transactionType,
+        amount: amountDec,
+        reference_no: referenceNo,
+        reference_type: referenceType,
+        reference_id: referenceId,
+        idempotency_key: idempotencyKey,
+        status: 'SUCCESS',
+        currency: 'INR',
+        balance_before: balanceBeforeDec,
+        balance_after: balanceAfterDec,
+        remarks: remarks || `Wallet debit of ₹${normalizedAmount}`
+      }
+    });
+
+    for (const alloc of allocations) {
+      await tx.wallet_transaction_allocations.create({
+        data: {
+          wallet_transaction_id: txn.wallet_transaction_id,
+          account_type: alloc.accountType,
+          amount: alloc.amount
+        }
+      });
+    }
+
+    const journalId = `JRN_DB_${txn.wallet_transaction_id}_${Date.now()}`;
+    const journalEntries: any[] = [];
+
+    for (const alloc of allocations) {
+      let accountCode: any = 'CUSTOMER_REAL_WALLET';
+      if (alloc.accountType === 'PROMOTIONAL') accountCode = 'CUSTOMER_PROMO_WALLET';
+      if (alloc.accountType === 'REFUND') accountCode = 'CUSTOMER_REFUND_WALLET';
+
+      journalEntries.push({
+        accountCode,
+        entryType: 'DEBIT',
+        amount: alloc.amount.toNumber(),
+        currency: 'INR',
+        narration: `Customer ${alloc.accountType.toLowerCase()} wallet debited (${transactionType})`
+      });
+    }
+
+    journalEntries.push({
+      accountCode: 'ASTROLOGER_PAYABLE',
+      entryType: 'CREDIT',
+      amount: normalizedAmount,
+      currency: 'INR',
+      narration: `Payable allocated for service transaction ${referenceNo || txn.wallet_transaction_id}`
+    });
+
+    await walletLedgerService.recordJournal(tx, {
+      walletId,
+      walletTransactionId: txn.wallet_transaction_id,
+      journalId,
+      entries: journalEntries
+    });
+
+    const mutationResult: WalletMutationResult = {
+      walletId: Number(walletId),
+      transactionId: Number(txn.wallet_transaction_id),
+      balanceBefore,
+      balanceAfter,
+      amount: normalizedAmount,
+      transactionType,
+      referenceNo: referenceNo || `TXN_${txn.wallet_transaction_id}`,
+      duplicate: false,
+      allocations: allocations.map((a) => ({ accountType: a.accountType, amount: a.amount.toNumber() }))
+    };
+
+    if (idempotencyKey) {
+      await tx.wallet_idempotency_records.upsert({
+        where: {
+          user_id_idempotency_key: {
+            user_id: userId,
+            idempotency_key: idempotencyKey
+          }
+        },
+        create: {
+          user_id: userId,
+          idempotency_key: idempotencyKey,
+          operation_type: 'DEBIT',
+          wallet_transaction_id: txn.wallet_transaction_id,
+          status: 'SUCCEEDED',
+          response_json: mutationResult as any
+        },
+        update: {
+          status: 'SUCCEEDED',
+          wallet_transaction_id: txn.wallet_transaction_id,
+          response_json: mutationResult as any
+        }
+      });
+    }
+
+    return mutationResult;
+  }
+
+  /**
+   * 5. Atomic Debit with Configurable Prioritized Consumption
+   * Default Priority: Promotional -> Refund -> Real
+   */
+  async debit(input: WalletMutationInput): Promise<WalletMutationResult> {
+    if (input.amount <= 0) {
+      throw new BadRequestError('Debit amount must be greater than zero', 'INVALID_AMOUNT');
+    }
+
+    if (input.idempotencyKey) {
+      const existingRecord = await prisma.wallet_idempotency_records.findUnique({
+        where: {
+          user_id_idempotency_key: {
+            user_id: input.userId,
+            idempotency_key: input.idempotencyKey
+          }
+        }
+      });
+
+      if (existingRecord && existingRecord.status === 'SUCCEEDED' && existingRecord.response_json) {
+        return existingRecord.response_json as unknown as WalletMutationResult;
+      }
+    }
+
+    const wallet = await this.getOrCreateWallet(input.userId);
+
+    const result = await prisma.$transaction(
+      async (tx) => this.debitInTx(tx, wallet.wallet_id, input),
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    await this.invalidateWalletCache(input.userId);
     return result;
   }
 
@@ -830,48 +934,71 @@ export class WalletService {
   }
 
   /**
-   * 10. POST /api/v1/wallet/holds: Create Reserve Hold
+   * 10. POST /api/v1/wallet/holds: Create Reserve Hold (Row-locked & active-wallet enforced)
    */
   async createHold(userId: bigint, dto: CreateHoldDto) {
-    const wallet = await this.getOrCreateWallet(userId);
-    const holdAmount = Number(dto.amount.toFixed(2));
-
-    const overview = await this.getOverview(userId);
-    if (overview.available_balance < holdAmount) {
-      throw new BadRequestError(
-        `Insufficient available balance to reserve ₹${holdAmount}. Available: ₹${overview.available_balance}`,
-        'INSUFFICIENT_FUNDS_FOR_HOLD'
-      );
+    if (dto.amount <= 0) {
+      throw new BadRequestError('Hold amount must be greater than zero', 'INVALID_AMOUNT');
     }
 
+    const wallet = await this.getOrCreateWallet(userId);
+    const holdAmountDec = new Prisma.Decimal(dto.amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const holdAmount = holdAmountDec.toNumber();
     const holdRef = dto.holdReference || `HOLD_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
     const expiresAt = new Date(Date.now() + (dto.expiresInMinutes || 60) * 60000);
 
-    const hold = await prisma.$transaction(async (tx) => {
-      // 1. Increment held_balance in wallet
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: {
-          held_balance: { increment: holdAmount },
-          updated_at: new Date()
-        }
-      });
+    const hold = await prisma.$transaction(
+      async (tx) => {
+        const lockedWallet = await this.lockWalletRow(tx, wallet.wallet_id);
 
-      // 2. Create hold record
-      return tx.wallet_holds.create({
-        data: {
-          wallet_id: wallet.wallet_id,
-          hold_reference: holdRef,
-          consultation_id: dto.consultationId,
-          amount: holdAmount,
-          captured_amount: 0,
-          released_amount: 0,
-          status: 'HELD',
-          reason: dto.reason || 'Consultation fee reservation',
-          expires_at: expiresAt
+        if ((lockedWallet.status || 'ACTIVE') !== 'ACTIVE') {
+          throw new ForbiddenError(
+            'Wallet is currently blocked. Debits and holds are disabled.',
+            'WALLET_BLOCKED'
+          );
         }
-      });
-    });
+
+        const accounts = await tx.wallet_accounts.findMany({
+          where: { wallet_id: wallet.wallet_id }
+        });
+        const totalSubBalDec = accounts.reduce(
+          (acc, item) => acc.add(new Prisma.Decimal(item.balance ?? 0)),
+          new Prisma.Decimal(0)
+        );
+        const heldBalDec = new Prisma.Decimal(lockedWallet.held_balance ?? 0);
+        const availableDec = totalSubBalDec.sub(heldBalDec);
+
+        if (availableDec.lt(holdAmountDec)) {
+          throw new BadRequestError(
+            `Insufficient available balance to reserve ₹${holdAmount}. Available: ₹${Prisma.Decimal.max(0, availableDec).toFixed(2)}`,
+            'INSUFFICIENT_FUNDS_FOR_HOLD'
+          );
+        }
+
+        await tx.wallets.update({
+          where: { wallet_id: wallet.wallet_id },
+          data: {
+            held_balance: { increment: holdAmountDec },
+            updated_at: new Date()
+          }
+        });
+
+        return tx.wallet_holds.create({
+          data: {
+            wallet_id: wallet.wallet_id,
+            hold_reference: holdRef,
+            consultation_id: dto.consultationId,
+            amount: holdAmountDec,
+            captured_amount: 0,
+            released_amount: 0,
+            status: 'HELD',
+            reason: dto.reason || 'Consultation fee reservation',
+            expires_at: expiresAt
+          }
+        });
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     await this.invalidateWalletCache(userId);
 
@@ -886,110 +1013,174 @@ export class WalletService {
   }
 
   /**
-   * 11. POST /api/v1/wallet/holds/{ref}/capture: Capture Hold & Debit Actual Charge
+   * 11. POST /api/v1/wallet/holds/{ref}/capture: Atomic Capture Hold & Debit Actual Charge
+   * Executes hold release + full actualAmount debit in ONE row-locked transaction without truncating at initial 5-min hold.
    */
   async captureHold(userId: bigint, holdReference: string, dto: CaptureHoldDto) {
+    if (dto.actualAmount < 0) {
+      throw new BadRequestError('Capture amount cannot be negative', 'INVALID_AMOUNT');
+    }
+
     const wallet = await this.getOrCreateWallet(userId);
+    const requestedChargeDec = new Prisma.Decimal(dto.actualAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const requestedCharge = requestedChargeDec.toNumber();
 
-    const hold = await prisma.wallet_holds.findFirst({
-      where: { wallet_id: wallet.wallet_id, hold_reference: holdReference }
-    });
+    const outcome = await prisma.$transaction(
+      async (tx) => {
+        const lockedWallet = await this.lockWalletRow(tx, wallet.wallet_id);
 
-    if (!hold) {
-      throw new NotFoundError('Hold reference not found', 'HOLD_NOT_FOUND');
-    }
-    if (hold.status !== 'HELD') {
-      throw new ConflictError(`Hold is already in ${hold.status} state`, 'HOLD_ALREADY_RESOLVED');
-    }
-
-    const originalHoldAmount = Number(hold.amount);
-    const actualCharge = Math.min(originalHoldAmount, Number(dto.actualAmount.toFixed(2)));
-    const unusedAmount = Number((originalHoldAmount - actualCharge).toFixed(2));
-
-    await prisma.$transaction(async (tx) => {
-      // 1. Release full hold amount from held_balance
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: {
-          held_balance: { decrement: originalHoldAmount },
-          updated_at: new Date()
+        if ((lockedWallet.status || 'ACTIVE') !== 'ACTIVE') {
+          throw new ForbiddenError(
+            'Wallet is currently blocked. Debits and holds are disabled.',
+            'WALLET_BLOCKED'
+          );
         }
-      });
 
-      // 2. Mark hold CAPTURED
-      await tx.wallet_holds.update({
-        where: { hold_id: hold.hold_id },
-        data: {
-          captured_amount: actualCharge,
-          released_amount: unusedAmount,
-          status: 'CAPTURED',
-          updated_at: new Date()
+        let hold: {
+          hold_id: string;
+          amount: Prisma.Decimal;
+          status: string | null;
+        } | null = null;
+
+        if (typeof (tx as any).$queryRaw === 'function') {
+          const holdRows = await tx.$queryRaw<
+            Array<{ hold_id: string; amount: Prisma.Decimal; status: string | null }>
+          >`SELECT hold_id, amount, status FROM wallet_holds WHERE wallet_id = ${wallet.wallet_id} AND hold_reference = ${holdReference} FOR UPDATE`;
+          hold = holdRows[0] ?? null;
+        } else {
+          hold = await tx.wallet_holds.findFirst({
+            where: { wallet_id: wallet.wallet_id, hold_reference: holdReference }
+          });
         }
-      });
-    });
 
-    // 3. Perform prioritized debit for actual charge
-    if (actualCharge > 0) {
-      await this.debit({
-        userId,
-        amount: actualCharge,
-        transactionType: 'CONSULTATION_DEBIT',
-        referenceNo: holdReference,
-        referenceType: 'HOLD_CAPTURE',
-        referenceId: hold.hold_id,
-        remarks: dto.reason || `Captured consultation charge from hold ${holdReference}`
-      });
-    }
+        if (!hold) {
+          throw new NotFoundError('Hold reference not found', 'HOLD_NOT_FOUND');
+        }
+        if (hold.status !== 'HELD') {
+          throw new ConflictError(`Hold is already in ${hold.status} state`, 'HOLD_ALREADY_RESOLVED');
+        }
+
+        const originalHoldDec = new Prisma.Decimal(hold.amount).toDecimalPlaces(2);
+        const currentHeldDec = new Prisma.Decimal(lockedWallet.held_balance ?? 0).toDecimalPlaces(2);
+        const newHeldDec = Prisma.Decimal.max(0, currentHeldDec.sub(originalHoldDec)).toDecimalPlaces(2);
+        const unusedDec = Prisma.Decimal.max(0, originalHoldDec.sub(requestedChargeDec)).toDecimalPlaces(2);
+        const now = new Date();
+
+        // 1. Release original hold from held_balance inside the same transaction BEFORE debit checks available balance
+        await tx.wallets.update({
+          where: { wallet_id: wallet.wallet_id },
+          data: {
+            held_balance: newHeldDec,
+            updated_at: now
+          }
+        });
+
+        // 2. Mark hold CAPTURED
+        await tx.wallet_holds.update({
+          where: { hold_id: hold.hold_id },
+          data: {
+            captured_amount: requestedChargeDec,
+            released_amount: unusedDec,
+            status: 'CAPTURED',
+            updated_at: now
+          }
+        });
+
+        // 3. Perform full prioritized debit for requestedCharge inside the SAME transaction (never silently capping at 5-min hold)
+        if (requestedChargeDec.gt(0)) {
+          await this.debitInTx(tx, wallet.wallet_id, {
+            userId,
+            amount: requestedCharge,
+            transactionType: 'CONSULTATION_DEBIT',
+            referenceNo: holdReference,
+            referenceType: 'HOLD_CAPTURE',
+            referenceId: hold.hold_id,
+            idempotencyKey: `hold_capture:${hold.hold_id}`,
+            remarks: dto.reason || `Captured consultation charge from hold ${holdReference}`
+          });
+        }
+
+        return {
+          originalHoldAmount: originalHoldDec.toNumber(),
+          capturedAmount: requestedCharge,
+          releasedAmount: unusedDec.toNumber()
+        };
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     await this.invalidateWalletCache(userId);
 
     return {
       hold_reference: holdReference,
-      original_hold_amount: originalHoldAmount,
-      captured_amount: actualCharge,
-      released_amount: unusedAmount,
+      original_hold_amount: outcome.originalHoldAmount,
+      captured_amount: outcome.capturedAmount,
+      released_amount: outcome.releasedAmount,
       status: 'CAPTURED'
     };
   }
 
   /**
-   * 12. POST /api/v1/wallet/holds/{ref}/release: Release Unused Hold
+   * 12. POST /api/v1/wallet/holds/{ref}/release: Release Unused Hold (Row-locked)
    */
   async releaseHold(userId: bigint, holdReference: string, reason?: string) {
     const wallet = await this.getOrCreateWallet(userId);
 
-    const hold = await prisma.wallet_holds.findFirst({
-      where: { wallet_id: wallet.wallet_id, hold_reference: holdReference }
-    });
+    const holdAmount = await prisma.$transaction(
+      async (tx) => {
+        const lockedWallet = await this.lockWalletRow(tx, wallet.wallet_id);
 
-    if (!hold) {
-      throw new NotFoundError('Hold reference not found', 'HOLD_NOT_FOUND');
-    }
-    if (hold.status !== 'HELD') {
-      throw new ConflictError(`Hold is already in ${hold.status} state`, 'HOLD_ALREADY_RESOLVED');
-    }
+        let hold: {
+          hold_id: string;
+          amount: Prisma.Decimal;
+          status: string | null;
+        } | null = null;
 
-    const holdAmount = Number(hold.amount);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: {
-          held_balance: { decrement: holdAmount },
-          updated_at: new Date()
+        if (typeof (tx as any).$queryRaw === 'function') {
+          const holdRows = await tx.$queryRaw<
+            Array<{ hold_id: string; amount: Prisma.Decimal; status: string | null }>
+          >`SELECT hold_id, amount, status FROM wallet_holds WHERE wallet_id = ${wallet.wallet_id} AND hold_reference = ${holdReference} FOR UPDATE`;
+          hold = holdRows[0] ?? null;
+        } else {
+          hold = await tx.wallet_holds.findFirst({
+            where: { wallet_id: wallet.wallet_id, hold_reference: holdReference }
+          });
         }
-      });
 
-      await tx.wallet_holds.update({
-        where: { hold_id: hold.hold_id },
-        data: {
-          released_amount: holdAmount,
-          status: 'RELEASED',
-          reason: reason || 'Hold released by request',
-          updated_at: new Date()
+        if (!hold) {
+          throw new NotFoundError('Hold reference not found', 'HOLD_NOT_FOUND');
         }
-      });
-    });
+        if (hold.status !== 'HELD') {
+          throw new ConflictError(`Hold is already in ${hold.status} state`, 'HOLD_ALREADY_RESOLVED');
+        }
+
+        const holdDec = new Prisma.Decimal(hold.amount).toDecimalPlaces(2);
+        const currentHeldDec = new Prisma.Decimal(lockedWallet.held_balance ?? 0).toDecimalPlaces(2);
+        const newHeldDec = Prisma.Decimal.max(0, currentHeldDec.sub(holdDec)).toDecimalPlaces(2);
+        const now = new Date();
+
+        await tx.wallets.update({
+          where: { wallet_id: wallet.wallet_id },
+          data: {
+            held_balance: newHeldDec,
+            updated_at: now
+          }
+        });
+
+        await tx.wallet_holds.update({
+          where: { hold_id: hold.hold_id },
+          data: {
+            released_amount: holdDec,
+            status: 'RELEASED',
+            reason: reason || 'Hold released by request',
+            updated_at: now
+          }
+        });
+
+        return holdDec.toNumber();
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     await this.invalidateWalletCache(userId);
 
@@ -1506,7 +1697,7 @@ export class WalletService {
         }
 
         const [currentWallet, accounts] = await Promise.all([
-          tx.wallets.findUniqueOrThrow({ where: { wallet_id: wallet.wallet_id } }),
+          this.lockWalletRow(tx, wallet.wallet_id),
           tx.wallet_accounts.findMany({ where: { wallet_id: wallet.wallet_id } })
         ]);
 
@@ -2118,70 +2309,92 @@ export class WalletService {
   }
 
   async adminCredit(adminUserId: bigint, targetUserId: bigint, dto: AdminAdjustmentDto) {
-    const result = await this.credit({
-      userId: targetUserId,
-      amount: dto.amount,
-      transactionType: 'ADMIN_CREDIT',
-      referenceNo: dto.referenceNo || `ADJ_${Date.now()}`,
-      referenceType: 'ADMIN_ADJUSTMENT',
-      targetAccountType: dto.accountType || 'REAL',
-      remarks: `Admin adjustment credit: ${dto.reason}`
-    });
-
     const wallet = await this.getOrCreateWallet(targetUserId);
+    const targetAccountType = dto.accountType || 'REAL';
+    const refNo = dto.referenceNo || `ADJ_${Date.now()}`;
 
-    // Record adjustment audit
-    await prisma.wallet_adjustments.create({
-      data: {
-        wallet_id: wallet.wallet_id,
-        admin_user_id: adminUserId,
-        amount: dto.amount,
-        account_type: dto.accountType || 'REAL',
-        adjustment_type: 'CREDIT',
-        reason: dto.reason,
-        reference_no: result.referenceNo,
-        approved_by: adminUserId
-      }
-    });
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const creditRes = await this.creditInTx(tx, wallet.wallet_id, {
+          userId: targetUserId,
+          amount: dto.amount,
+          transactionType: 'ADMIN_CREDIT',
+          referenceNo: refNo,
+          referenceType: 'ADMIN_ADJUSTMENT',
+          targetAccountType,
+          remarks: `Admin adjustment credit: ${dto.reason}`
+        });
+
+        await tx.wallet_adjustments.create({
+          data: {
+            wallet_id: wallet.wallet_id,
+            admin_user_id: adminUserId,
+            amount: dto.amount,
+            account_type: targetAccountType,
+            adjustment_type: 'CREDIT',
+            reason: dto.reason,
+            reference_no: creditRes.referenceNo,
+            approved_by: adminUserId
+          }
+        });
+
+        return creditRes;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    await this.invalidateWalletCache(targetUserId);
 
     return {
       target_user_id: Number(targetUserId),
       amount: result.amount,
-      account_type: dto.accountType || 'REAL',
+      account_type: targetAccountType,
       balance_after: result.balanceAfter,
       message: 'Admin credit adjustment applied successfully'
     };
   }
 
   async adminDebit(adminUserId: bigint, targetUserId: bigint, dto: AdminAdjustmentDto) {
-    const result = await this.debit({
-      userId: targetUserId,
-      amount: dto.amount,
-      transactionType: 'ADMIN_DEBIT',
-      referenceNo: dto.referenceNo || `ADJ_DB_${Date.now()}`,
-      referenceType: 'ADMIN_ADJUSTMENT',
-      remarks: `Admin adjustment debit: ${dto.reason}`
-    });
-
     const wallet = await this.getOrCreateWallet(targetUserId);
+    const targetAccountType = dto.accountType || 'REAL';
+    const refNo = dto.referenceNo || `ADJ_DB_${Date.now()}`;
 
-    // Record adjustment audit
-    await prisma.wallet_adjustments.create({
-      data: {
-        wallet_id: wallet.wallet_id,
-        admin_user_id: adminUserId,
-        amount: dto.amount,
-        account_type: dto.accountType || 'REAL',
-        adjustment_type: 'DEBIT',
-        reason: dto.reason,
-        reference_no: result.referenceNo,
-        approved_by: adminUserId
-      }
-    });
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const debitRes = await this.debitInTx(tx, wallet.wallet_id, {
+          userId: targetUserId,
+          amount: dto.amount,
+          transactionType: 'ADMIN_DEBIT',
+          referenceNo: refNo,
+          referenceType: 'ADMIN_ADJUSTMENT',
+          targetAccountType,
+          remarks: `Admin adjustment debit (${targetAccountType}): ${dto.reason}`
+        });
+
+        await tx.wallet_adjustments.create({
+          data: {
+            wallet_id: wallet.wallet_id,
+            admin_user_id: adminUserId,
+            amount: dto.amount,
+            account_type: targetAccountType,
+            adjustment_type: 'DEBIT',
+            reason: dto.reason,
+            reference_no: debitRes.referenceNo,
+            approved_by: adminUserId
+          }
+        });
+
+        return debitRes;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    await this.invalidateWalletCache(targetUserId);
 
     return {
       target_user_id: Number(targetUserId),
       amount: result.amount,
+      account_type: targetAccountType,
       balance_after: result.balanceAfter,
       message: 'Admin debit adjustment applied successfully'
     };
@@ -2302,59 +2515,99 @@ export class WalletService {
     action: 'APPROVED' | 'REJECTED',
     adminRemarks?: string
   ) {
-    const refund = await prisma.wallet_refund_requests.findUnique({
-      where: { refund_request_id: refundId }
-    });
+    const outcome = await prisma.$transaction(
+      async (tx) => {
+        let refund: {
+          refund_request_id: string;
+          wallet_id: bigint;
+          user_id: bigint;
+          amount: Prisma.Decimal;
+          status: string | null;
+        } | null = null;
 
-    if (!refund) {
-      throw new NotFoundError('Refund request not found', 'REFUND_NOT_FOUND');
-    }
-    if (refund.status !== 'REQUESTED' && refund.status !== 'UNDER_REVIEW') {
-      throw new ConflictError(`Refund is already in ${refund.status} state`, 'ALREADY_DECIDED');
-    }
-
-    if (action === 'REJECTED') {
-      const updated = await prisma.wallet_refund_requests.update({
-        where: { refund_request_id: refundId },
-        data: {
-          status: 'REJECTED',
-          admin_remarks: adminRemarks || 'Refund request rejected by finance team',
-          approved_by: adminUserId,
-          updated_at: new Date()
+        if (typeof (tx as any).$queryRaw === 'function') {
+          const rows = await tx.$queryRaw<
+            Array<{
+              refund_request_id: string;
+              wallet_id: bigint;
+              user_id: bigint;
+              amount: Prisma.Decimal;
+              status: string | null;
+            }>
+          >`SELECT refund_request_id, wallet_id, user_id, amount, status FROM wallet_refund_requests WHERE refund_request_id = ${refundId}::uuid FOR UPDATE`;
+          refund = rows[0] ?? null;
+        } else {
+          refund = await tx.wallet_refund_requests.findUnique({
+            where: { refund_request_id: refundId }
+          });
         }
-      });
-      return { refund_request_id: updated.refund_request_id, status: 'REJECTED', message: 'Refund request rejected' };
-    }
 
-    // If APPROVED: Credit the customer's REFUND wallet account
-    const creditResult = await this.credit({
-      userId: refund.user_id,
-      amount: Number(refund.amount),
-      transactionType: 'REFUND',
-      referenceNo: `REF_${refund.refund_request_id.substring(0, 8).toUpperCase()}`,
-      referenceType: 'REFUND_APPROVAL',
-      referenceId: refund.refund_request_id,
-      targetAccountType: 'REFUND',
-      remarks: adminRemarks || `Approved refund request ${refund.refund_request_id}`
-    });
+        if (!refund) {
+          throw new NotFoundError('Refund request not found', 'REFUND_NOT_FOUND');
+        }
+        if (!['REQUESTED', 'UNDER_REVIEW', 'PENDING'].includes(refund.status || '')) {
+          throw new ConflictError(`Refund is already in ${refund.status} state`, 'ALREADY_DECIDED');
+        }
 
-    const updated = await prisma.wallet_refund_requests.update({
-      where: { refund_request_id: refundId },
-      data: {
-        status: 'COMPLETED',
-        admin_remarks: adminRemarks || 'Refund approved and credited to wallet',
-        approved_by: adminUserId,
-        updated_at: new Date()
-      }
-    });
+        if (action === 'REJECTED') {
+          const updated = await tx.wallet_refund_requests.update({
+            where: { refund_request_id: refundId },
+            data: {
+              status: 'REJECTED',
+              admin_remarks: adminRemarks || 'Refund request rejected by finance team',
+              approved_by: adminUserId,
+              updated_at: new Date()
+            }
+          });
+          return {
+            userId: refund.user_id,
+            response: {
+              refund_request_id: updated.refund_request_id,
+              status: 'REJECTED',
+              message: 'Refund request rejected'
+            }
+          };
+        }
 
-    return {
-      refund_request_id: updated.refund_request_id,
-      status: 'COMPLETED',
-      amount: creditResult.amount,
-      balance_after: creditResult.balanceAfter,
-      message: 'Refund approved and credited to customer wallet successfully'
-    };
+        // APPROVED: Credit customer's REFUND sub-account AND mark COMPLETED inside the SAME locked transaction
+        const creditResult = await this.creditInTx(tx, refund.wallet_id, {
+          userId: refund.user_id,
+          amount: Number(refund.amount),
+          transactionType: 'REFUND',
+          referenceNo: `REF_${refund.refund_request_id.substring(0, 8).toUpperCase()}`,
+          referenceType: 'REFUND_APPROVAL',
+          referenceId: refund.refund_request_id,
+          idempotencyKey: `wallet_refund_approve:${refund.refund_request_id}`,
+          targetAccountType: 'REFUND',
+          remarks: adminRemarks || `Approved refund request ${refund.refund_request_id}`
+        });
+
+        const updated = await tx.wallet_refund_requests.update({
+          where: { refund_request_id: refundId },
+          data: {
+            status: 'COMPLETED',
+            admin_remarks: adminRemarks || 'Refund approved and credited to wallet',
+            approved_by: adminUserId,
+            updated_at: new Date()
+          }
+        });
+
+        return {
+          userId: refund.user_id,
+          response: {
+            refund_request_id: updated.refund_request_id,
+            status: 'COMPLETED',
+            amount: creditResult.amount,
+            balance_after: creditResult.balanceAfter,
+            message: 'Refund approved and credited to customer wallet successfully'
+          }
+        };
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    await this.invalidateWalletCache(outcome.userId);
+    return outcome.response;
   }
 
   async adminGetReconciliationReport() {

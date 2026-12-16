@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { generateAgoraRtcToken } from './agora-token.util';
@@ -1406,13 +1407,16 @@ export class PartnerService {
     };
   }
 
-  private async computeWithdrawableBalance(astrologerId: bigint): Promise<number> {
+  private async computeWithdrawableBalance(
+    astrologerId: bigint,
+    tx: Prisma.TransactionClient = prisma
+  ): Promise<number> {
     const [chatAgg, withdrawalAgg] = await Promise.all([
-      prisma.chat_sessions.aggregate({
+      tx.chat_sessions.aggregate({
         where: { astrologer_id: astrologerId, status: 'COMPLETED' },
         _sum: { astrologer_earning: true },
       }),
-      prisma.astrologer_withdrawals.aggregate({
+      tx.astrologer_withdrawals.aggregate({
         where: {
           astrologer_id: astrologerId,
           status: { in: ['REQUESTED', 'PROCESSING', 'CREDITED'] },
@@ -1421,9 +1425,10 @@ export class PartnerService {
       }),
     ]);
 
-    const earned = Number(chatAgg._sum.astrologer_earning ?? 0);
-    const withdrawn = Number(withdrawalAgg._sum.gross_amount ?? 0);
-    return Math.max(0, Number((earned - withdrawn).toFixed(2)));
+    const earnedDec = new Prisma.Decimal(chatAgg._sum.astrologer_earning ?? 0);
+    const withdrawnDec = new Prisma.Decimal(withdrawalAgg._sum.gross_amount ?? 0);
+    const netDec = Prisma.Decimal.max(0, earnedDec.sub(withdrawnDec)).toDecimalPlaces(2);
+    return netDec.toNumber();
   }
 
   async getDashboard(userId: bigint) {
@@ -1606,49 +1611,81 @@ export class PartnerService {
       );
     }
 
-    const withdrawable = await this.computeWithdrawableBalance(
-      astrologer.astrologer_id
-    );
-    if (input.amount > withdrawable) {
-      throw new BadRequestError(
-        `Insufficient withdrawable balance (available: ₹${withdrawable})`,
-        'INSUFFICIENT_BALANCE'
-      );
-    }
+    // Lock the astrologer row (FOR UPDATE) inside an interactive transaction to serialize concurrent withdrawal requests (G-06)
+    return prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT astrologer_id FROM astrologers WHERE astrologer_id = ${astrologer.astrologer_id} FOR UPDATE`;
 
-    const tdsAmount = Number(((input.amount * TDS_PERCENTAGE) / 100).toFixed(2));
-    const netPayoutAmount = Number((input.amount - tdsAmount).toFixed(2));
+        const existingInTx = await tx.astrologer_withdrawals.findUnique({
+          where: { idempotency_key: idempotencyKey },
+        });
+        if (existingInTx) {
+          return {
+            withdrawalId: existingInTx.withdrawal_id,
+            grossAmount: Number(existingInTx.gross_amount),
+            tdsPercentage: Number(existingInTx.tds_percentage),
+            tdsAmount: Number(existingInTx.tds_amount),
+            netPayoutAmount: Number(existingInTx.net_payout_amount),
+            status: existingInTx.status,
+            requestedAt: existingInTx.requested_at,
+            idempotentReplay: true,
+          };
+        }
 
-    const created = await prisma.astrologer_withdrawals.create({
-      data: {
-        astrologer_id: astrologer.astrologer_id,
-        idempotency_key: idempotencyKey,
-        gross_amount: input.amount,
-        tds_percentage: TDS_PERCENTAGE,
-        tds_amount: tdsAmount,
-        net_payout_amount: netPayoutAmount,
-        payout_method: kyc.payout_method ?? 'BANK_TRANSFER',
-        bank_snapshot: {
-          accountHolderName: kyc.account_holder_name,
-          maskedAccountNumber: maskAccountNumber(kyc.account_number),
-          bankName: kyc.bank_name,
-          ifscCode: kyc.ifsc_code,
-        },
-        status: 'REQUESTED',
+        const withdrawable = await this.computeWithdrawableBalance(
+          astrologer.astrologer_id,
+          tx
+        );
+        const requestedDec = new Prisma.Decimal(input.amount).toDecimalPlaces(2);
+        const withdrawableDec = new Prisma.Decimal(withdrawable).toDecimalPlaces(2);
+
+        if (requestedDec.gt(withdrawableDec)) {
+          throw new BadRequestError(
+            `Insufficient withdrawable balance (available: ₹${withdrawableDec.toFixed(2)})`,
+            'INSUFFICIENT_BALANCE'
+          );
+        }
+
+        const tdsPctDec = new Prisma.Decimal(TDS_PERCENTAGE);
+        const tdsAmountDec = requestedDec
+          .mul(tdsPctDec)
+          .div(100)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const netPayoutDec = requestedDec.sub(tdsAmountDec).toDecimalPlaces(2);
+
+        const created = await tx.astrologer_withdrawals.create({
+          data: {
+            astrologer_id: astrologer.astrologer_id,
+            idempotency_key: idempotencyKey,
+            gross_amount: requestedDec,
+            tds_percentage: tdsPctDec,
+            tds_amount: tdsAmountDec,
+            net_payout_amount: netPayoutDec,
+            payout_method: kyc.payout_method ?? 'BANK_TRANSFER',
+            bank_snapshot: {
+              accountHolderName: kyc.account_holder_name,
+              maskedAccountNumber: maskAccountNumber(kyc.account_number),
+              bankName: kyc.bank_name,
+              ifscCode: kyc.ifsc_code,
+            },
+            status: 'REQUESTED',
+          },
+        });
+
+        return {
+          withdrawalId: created.withdrawal_id,
+          grossAmount: Number(created.gross_amount),
+          tdsPercentage: Number(created.tds_percentage),
+          tdsAmount: Number(created.tds_amount),
+          netPayoutAmount: Number(created.net_payout_amount),
+          status: created.status,
+          estimatedSettlementHours: '24-48',
+          remainingWithdrawableBalance: withdrawableDec.sub(requestedDec).toNumber(),
+          requestedAt: created.requested_at,
+        };
       },
-    });
-
-    return {
-      withdrawalId: created.withdrawal_id,
-      grossAmount: Number(created.gross_amount),
-      tdsPercentage: Number(created.tds_percentage),
-      tdsAmount: Number(created.tds_amount),
-      netPayoutAmount: Number(created.net_payout_amount),
-      status: created.status,
-      estimatedSettlementHours: '24-48',
-      remainingWithdrawableBalance: Number((withdrawable - input.amount).toFixed(2)),
-      requestedAt: created.requested_at,
-    };
+      { maxWait: 10000, timeout: 20000 }
+    );
   }
 
   async listWithdrawals(userId: bigint, page: number, limit: number) {
