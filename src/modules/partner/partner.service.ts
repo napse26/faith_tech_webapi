@@ -1198,14 +1198,12 @@ export class PartnerService {
     }
 
     const existingKyc = astrologer.astrologer_kyc[0];
+    // Never trust client-submitted digilockerVerified: true (G-08).
+    // DigiLocker / KYC verification status may ONLY be set by server-side admin verification or verified KYC webhook.
     const data = {
       ...(input.panNumber !== undefined && { pan_number: input.panNumber }),
       ...(input.aadhaarMasked !== undefined && {
         aadhaar_masked: input.aadhaarMasked,
-      }),
-      ...(input.digilockerVerified !== undefined && {
-        digilocker_verified: input.digilockerVerified,
-        digilocker_verified_at: input.digilockerVerified ? new Date() : null,
       }),
       ...(input.accountHolderName !== undefined && {
         account_holder_name: input.accountHolderName,
@@ -1225,6 +1223,7 @@ export class PartnerService {
       ...(input.cancelledChequeName !== undefined && {
         cancelled_cheque_name: input.cancelledChequeName,
       }),
+      verification_status: 'PENDING',
       updated_on: new Date(),
     };
 

@@ -2586,43 +2586,12 @@ export class PoojaService {
   }
 
   async adminProcessRefund(bookingId: string, refundAmount: number, adminUserId: bigint, reason?: string) {
-    const booking = await prisma.pooja_bookings.findUnique({
-      where: { booking_id: bookingId }
-    });
-
-    if (!booking) {
-      throw new NotFoundError('Booking not found', 'BOOKING_NOT_FOUND');
-    }
-
-    await prisma.$transaction(async (tx) => {
-      await tx.pooja_bookings.update({
-        where: { booking_id: bookingId },
-        data: {
-          refund_amount: refundAmount,
-          refund_status: 'REFUNDED',
-          status: 'REFUNDED',
-          updated_at: new Date()
-        }
-      });
-
-      await tx.pooja_booking_audit.create({
-        data: {
-          booking_id: bookingId,
-          from_status: booking.status,
-          to_status: 'REFUNDED',
-          actor_id: adminUserId,
-          actor_role: 'ADMIN',
-          reason: reason ?? `Refund of INR ${refundAmount} processed by admin`
-        }
-      });
-    });
-
-    return {
+    return refundService.initiateAdminBookingRefund({
       bookingId,
       refundAmount,
-      refundStatus: 'REFUNDED',
-      message: 'Refund recorded and processed'
-    };
+      adminUserId,
+      reason
+    });
   }
 
   async adminGetBookingAudit(bookingId: string) {
