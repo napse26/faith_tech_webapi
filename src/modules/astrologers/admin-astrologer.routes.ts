@@ -20,9 +20,13 @@ const router = Router();
 // Protect all admin astrologer endpoints with group-derived RBAC permissions
 router.use(authenticateAdmin, auditAdminWrites('astrologers'));
 
+// KYC SLA Queue (must precede /:astrologerId)
+router.get('/kyc/queue', requirePermission('kyc.read'), adminKycController.listKycQueue);
+
 // List and view applications
 router.get('/', requirePermission('astrologers.read'), adminAstrologerController.listApplications);
 router.get('/:astrologerId', requirePermission('astrologers.read'), adminAstrologerController.getApplicationDetails);
+router.get('/:astrologerId/kyc', requirePermission('kyc.read'), adminKycController.getMaskedKycDetail);
 router.get('/:astrologerId/audit-history', requirePermission('astrologers.read'), adminAstrologerController.getAuditHistory);
 
 // Status transitions & actions
