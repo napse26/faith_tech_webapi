@@ -34,3 +34,17 @@ export const adminResetPasswordSchema = z.object({
       'Password must include uppercase, lowercase, number, and special character'
     ),
 });
+
+export const adminVerifyTwoFactorSchema = z.object({
+  challengeToken: z.string().trim().min(20, 'Challenge token is required'),
+  code: z.string().trim().min(6, 'Verification code is required').max(16),
+});
+
+export const adminEnableTotpSchema = z.object({
+  code: z.string().trim().regex(/^\d{6}$/, 'A 6-digit TOTP code is required'),
+});
+
+export const adminDisableTotpSchema = z.object({
+  currentPassword: z.string().min(6, 'Current password is required').max(128),
+  code: z.string().trim().min(6, 'TOTP or recovery code is required').max(16),
+});

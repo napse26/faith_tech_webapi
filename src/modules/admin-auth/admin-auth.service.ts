@@ -14,9 +14,36 @@ import { adminAuditService } from '../audit/admin-audit.service';
 import { hashAdminPassword, verifyAdminPassword } from './admin-password.util';
 import { adminMailerService } from './admin-mailer.service';
 import {
+  buildOtpAuthUri,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  generateBase32Secret,
+  generateRecoveryCodes,
+  hashRecoveryCode,
+  signTwoFactorChallengeToken,
+  verifyTotpCode,
+  verifyTwoFactorChallengeToken,
+} from './admin-totp.util';
+import {
   resolveAdminPermissions,
   ResolvedAdminRbac,
 } from '../admin-rbac/rbac-resolver.service';
+
+// Replay protection for recently consumed 30-second TOTP steps: `${userId}:${step}` -> expiresMs
+const consumedTotpSteps = new Map<string, number>();
+
+function checkAndMarkTotpStepUsed(userId: bigint, step: number): boolean {
+  const now = Date.now();
+  for (const [k, exp] of consumedTotpSteps.entries()) {
+    if (exp < now) consumedTotpSteps.delete(k);
+  }
+  const key = `${userId.toString()}:${step}`;
+  if (consumedTotpSteps.has(key)) {
+    return false;
+  }
+  consumedTotpSteps.set(key, now + 90_000);
+  return true;
+}
 
 export interface AdminProfileDto {
   userId: number;
@@ -32,6 +59,7 @@ export interface AdminProfileDto {
   roles: string[];
   groups: Array<{ id: string; slug: string; name: string }>;
   permissions: string[];
+  totpEnabled: boolean;
   status: string;
 }
 
@@ -80,6 +108,7 @@ export class AdminAuthService {
         designation: string | null;
         department: string | null;
         is_super_admin: boolean | null;
+        totp_enabled?: boolean | null;
       } | null;
     },
     adminRoles: string[],
@@ -105,6 +134,7 @@ export class AdminAuthService {
       roles: adminRoles,
       groups: rbac?.groups || [],
       permissions: rbac?.permissions || [],
+      totpEnabled: Boolean(details?.totp_enabled),
       status: user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE'),
     };
   }
@@ -252,6 +282,29 @@ export class AdminAuthService {
       }
 
       throw new UnauthorizedError('Invalid username/email or password.', 'INVALID_CREDENTIALS');
+    }
+
+    if (user.admin_details?.totp_enabled) {
+      await prisma.admin_details.update({
+        where: { user_id: user.user_id },
+        data: {
+          failed_login_attempts: 0,
+          locked_until: null,
+          updated_on: new Date(),
+        },
+      });
+
+      const challengeToken = signTwoFactorChallengeToken(
+        user.user_id,
+        input.deviceId,
+        input.deviceType || 'WEB'
+      );
+
+      return {
+        requiresTwoFactor: true as const,
+        challengeToken,
+        expiresIn: 300,
+      };
     }
 
     const tokens = await prisma.$transaction(async (tx) => {
@@ -640,6 +693,349 @@ export class AdminAuthService {
     });
 
     return { reset: true };
+  }
+
+  /**
+   * POST /api/v1/admin/auth/login/verify-2fa
+   */
+  async verifyTwoFactorLogin(
+    input: { challengeToken: string; code: string },
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const payload = verifyTwoFactorChallengeToken(input.challengeToken);
+    const userId = BigInt(payload.sub);
+
+    const user = await prisma.users.findUnique({
+      where: { user_id: userId },
+      include: {
+        user_roles: {
+          orderBy: { user_role_id: 'asc' },
+          include: { roles: true },
+        },
+        admin_details: true,
+      },
+    });
+
+    if (!user || !user.admin_details || !user.admin_details.totp_enabled) {
+      throw new UnauthorizedError('Two-factor authentication is not active.', 'INVALID_2FA_CHALLENGE');
+    }
+
+    const adminRoles = this.assertActiveAdminUser(user);
+
+    const auditCtx = {
+      adminUserId: user.user_id,
+      actorIdentifier: user.email || user.mobile_no,
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+    };
+
+    if (user.admin_details.locked_until && user.admin_details.locked_until > new Date()) {
+      const remainingSeconds = Math.max(
+        1,
+        Math.ceil((user.admin_details.locked_until.getTime() - Date.now()) / 1000)
+      );
+      throw new LockedError(
+        `Account is locked. Try again in ${remainingSeconds} seconds.`,
+        'ACCOUNT_LOCKED'
+      );
+    }
+
+    let verified = false;
+    let usedRecoveryHash: string | null = null;
+
+    if (/^\d{6}$/.test(input.code.trim()) && user.admin_details.totp_secret_encrypted) {
+      const secret = decryptTotpSecret(user.admin_details.totp_secret_encrypted);
+      const totpRes = verifyTotpCode(secret, input.code, 1);
+      if (totpRes.valid && totpRes.matchedStep !== null) {
+        if (!checkAndMarkTotpStepUsed(user.user_id, totpRes.matchedStep)) {
+          throw new UnauthorizedError(
+            'This TOTP code has already been used. Please wait for the next code.',
+            'TOTP_CODE_REPLAYED'
+          );
+        }
+        verified = true;
+      }
+    }
+
+    if (!verified && Array.isArray(user.admin_details.totp_recovery_codes)) {
+      const candidateHash = hashRecoveryCode(input.code);
+      const storedHashes = user.admin_details.totp_recovery_codes as string[];
+      if (storedHashes.includes(candidateHash)) {
+        verified = true;
+        usedRecoveryHash = candidateHash;
+      }
+    }
+
+    if (!verified) {
+      const nextAttempts = (user.admin_details.failed_login_attempts ?? 0) + 1;
+      const shouldLock = nextAttempts >= 5;
+      const lockedUntil = shouldLock ? new Date(Date.now() + 15 * 60 * 1000) : null;
+
+      await prisma.admin_details.update({
+        where: { user_id: user.user_id },
+        data: {
+          failed_login_attempts: nextAttempts,
+          locked_until: lockedUntil,
+          updated_on: new Date(),
+        },
+      });
+
+      await adminAuditService.record(auditCtx, {
+        module: 'admin_auth',
+        action: 'admin_auth.totp_challenge_failed',
+        entityType: 'admin_user',
+        entityId: user.user_id.toString(),
+        metadata: { failedAttempts: nextAttempts, locked: shouldLock },
+      });
+
+      if (shouldLock) {
+        throw new LockedError(
+          'Account locked for 15 minutes due to repeated failed 2FA attempts.',
+          'ACCOUNT_LOCKED'
+        );
+      }
+
+      throw new UnauthorizedError('Invalid 2FA verification or recovery code.', 'INVALID_TOTP_CODE');
+    }
+
+    const remainingRecoveryCodes = usedRecoveryHash
+      ? ((user.admin_details.totp_recovery_codes as string[]) || []).filter(
+          (h) => h !== usedRecoveryHash
+        )
+      : undefined;
+
+    const tokens = await prisma.$transaction(async (tx) => {
+      const issued = await sessionService.issueTokenPair(
+        {
+          userId: user.user_id,
+          deviceId: payload.deviceId,
+          deviceType: payload.deviceType || 'WEB',
+          deviceName: 'Admin Web Panel',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          tokenType: 'ADMIN_ACCESS',
+        },
+        tx
+      );
+
+      await tx.admin_details.update({
+        where: { user_id: user.user_id },
+        data: {
+          failed_login_attempts: 0,
+          locked_until: null,
+          last_login_at: new Date(),
+          ...(remainingRecoveryCodes !== undefined
+            ? { totp_recovery_codes: remainingRecoveryCodes }
+            : {}),
+          updated_on: new Date(),
+        },
+      });
+
+      await adminAuditService.record(
+        auditCtx,
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.totp_challenge_succeeded',
+          entityType: 'admin_user',
+          entityId: user.user_id.toString(),
+          metadata: { usedRecoveryCode: Boolean(usedRecoveryHash) },
+        },
+        tx
+      );
+
+      return issued;
+    });
+
+    const rbac = await resolveAdminPermissions(user.user_id);
+
+    return {
+      requiresTwoFactor: false as const,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      tokenType: 'Bearer' as const,
+      expiresIn: tokens.expiresIn,
+      admin: this.mapAdminProfile(user, adminRoles, rbac),
+    };
+  }
+
+  /**
+   * POST /api/v1/admin/auth/2fa/setup
+   */
+  async setupTotp(
+    userId: bigint,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const user = await prisma.users.findUnique({
+      where: { user_id: userId },
+      include: { admin_details: true },
+    });
+
+    if (!user || !user.admin_details) {
+      throw new NotFoundError('Admin account not found.', 'ADMIN_NOT_FOUND');
+    }
+
+    const secret = generateBase32Secret();
+    const encrypted = encryptTotpSecret(secret);
+    const otpauthUri = buildOtpAuthUri({
+      secret,
+      accountName: user.email || user.mobile_no,
+    });
+
+    await prisma.admin_details.update({
+      where: { user_id: userId },
+      data: {
+        totp_secret_encrypted: encrypted,
+        updated_on: new Date(),
+      },
+    });
+
+    await adminAuditService.record(
+      {
+        adminUserId: userId,
+        actorIdentifier: user.email || user.mobile_no,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+      },
+      {
+        module: 'admin_auth',
+        action: 'admin_auth.totp_setup_initiated',
+        entityType: 'admin_user',
+        entityId: userId.toString(),
+      }
+    );
+
+    return { secret, otpauthUri };
+  }
+
+  /**
+   * POST /api/v1/admin/auth/2fa/enable
+   */
+  async enableTotp(
+    userId: bigint,
+    code: string,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const user = await prisma.users.findUnique({
+      where: { user_id: userId },
+      include: { admin_details: true },
+    });
+
+    if (!user || !user.admin_details || !user.admin_details.totp_secret_encrypted) {
+      throw new BadRequestError(
+        'TOTP setup has not been initiated yet.',
+        'TOTP_SETUP_REQUIRED'
+      );
+    }
+
+    const secret = decryptTotpSecret(user.admin_details.totp_secret_encrypted);
+    const totpRes = verifyTotpCode(secret, code, 1);
+    if (!totpRes.valid) {
+      throw new BadRequestError('Invalid 6-digit TOTP code.', 'INVALID_TOTP_CODE');
+    }
+
+    const { plaintextCodes, hashedCodes } = generateRecoveryCodes(8);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.admin_details.update({
+        where: { user_id: userId },
+        data: {
+          totp_enabled: true,
+          totp_enabled_at: new Date(),
+          totp_recovery_codes: hashedCodes,
+          updated_on: new Date(),
+        },
+      });
+
+      await adminAuditService.record(
+        {
+          adminUserId: userId,
+          actorIdentifier: user.email || user.mobile_no,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.totp_enabled',
+          entityType: 'admin_user',
+          entityId: userId.toString(),
+        },
+        tx
+      );
+    });
+
+    return {
+      totpEnabled: true,
+      recoveryCodes: plaintextCodes,
+    };
+  }
+
+  /**
+   * POST /api/v1/admin/auth/2fa/disable
+   */
+  async disableTotp(
+    userId: bigint,
+    currentPassword: string,
+    code: string,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
+    const user = await prisma.users.findUnique({
+      where: { user_id: userId },
+      include: { admin_details: true },
+    });
+
+    if (!user || !user.admin_details || !user.admin_details.totp_enabled) {
+      throw new BadRequestError('TOTP 2FA is not currently enabled.', 'TOTP_NOT_ENABLED');
+    }
+
+    const passwordValid = await verifyAdminPassword(currentPassword, user.password_hash);
+    if (!passwordValid) {
+      throw new UnauthorizedError('Current password is incorrect.', 'INVALID_CREDENTIALS');
+    }
+
+    let codeValid = false;
+    if (/^\d{6}$/.test(code.trim()) && user.admin_details.totp_secret_encrypted) {
+      const secret = decryptTotpSecret(user.admin_details.totp_secret_encrypted);
+      codeValid = verifyTotpCode(secret, code, 1).valid;
+    }
+    if (!codeValid && Array.isArray(user.admin_details.totp_recovery_codes)) {
+      const candidateHash = hashRecoveryCode(code);
+      codeValid = (user.admin_details.totp_recovery_codes as string[]).includes(candidateHash);
+    }
+
+    if (!codeValid) {
+      throw new BadRequestError('Invalid TOTP or recovery code.', 'INVALID_TOTP_CODE');
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.admin_details.update({
+        where: { user_id: userId },
+        data: {
+          totp_enabled: false,
+          totp_secret_encrypted: null,
+          totp_recovery_codes: null as any,
+          totp_enabled_at: null,
+          updated_on: new Date(),
+        },
+      });
+
+      await adminAuditService.record(
+        {
+          adminUserId: userId,
+          actorIdentifier: user.email || user.mobile_no,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.totp_disabled',
+          entityType: 'admin_user',
+          entityId: userId.toString(),
+        },
+        tx
+      );
+    });
+
+    return { totpEnabled: false };
   }
 }
 

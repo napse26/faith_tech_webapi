@@ -5,10 +5,13 @@ import { authenticateAdmin } from '../../common/middleware/auth.middleware';
 import { adminAuthController } from './admin-auth.controller';
 import {
   adminChangePasswordSchema,
+  adminDisableTotpSchema,
+  adminEnableTotpSchema,
   adminForgotPasswordSchema,
   adminLoginSchema,
   adminRefreshTokenSchema,
   adminResetPasswordSchema,
+  adminVerifyTwoFactorSchema,
 } from './admin-auth.schemas';
 
 const router = Router();
@@ -61,6 +64,29 @@ router.post(
   adminLoginLimiter,
   validate({ body: adminResetPasswordSchema }),
   adminAuthController.resetPassword
+);
+
+router.post(
+  '/login/verify-2fa',
+  adminLoginLimiter,
+  validate({ body: adminVerifyTwoFactorSchema }),
+  adminAuthController.verifyTwoFactorLogin
+);
+
+router.post('/2fa/setup', authenticateAdmin, adminAuthController.setupTotp);
+
+router.post(
+  '/2fa/enable',
+  authenticateAdmin,
+  validate({ body: adminEnableTotpSchema }),
+  adminAuthController.enableTotp
+);
+
+router.post(
+  '/2fa/disable',
+  authenticateAdmin,
+  validate({ body: adminDisableTotpSchema }),
+  adminAuthController.disableTotp
 );
 
 export const adminAuthRoutes = router;
