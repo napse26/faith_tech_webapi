@@ -3,7 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
+import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
+import {
+  DEFAULT_KYC_BUCKET,
+  supabaseStorageService,
+} from '../../common/storage/supabase-storage.service';
+import { maskAadhaar } from '../astrologers/kyc-masking.util';
 import { generateAgoraRtcToken } from './agora-token.util';
 import { activeCalls, authorizeRtcChannelParticipant } from '../calls/calls.routes';
 import { presenceService } from '../astrologer-presence/services/presence.service';
@@ -1202,8 +1207,9 @@ export class PartnerService {
     // DigiLocker / KYC verification status may ONLY be set by server-side admin verification or verified KYC webhook.
     const data = {
       ...(input.panNumber !== undefined && { pan_number: input.panNumber }),
+      aadhaar_number: null,
       ...(input.aadhaarMasked !== undefined && {
-        aadhaar_masked: input.aadhaarMasked,
+        aadhaar_masked: maskAadhaar(input.aadhaarMasked) ?? input.aadhaarMasked,
       }),
       ...(input.accountHolderName !== undefined && {
         account_holder_name: input.accountHolderName,
@@ -1285,11 +1291,29 @@ export class PartnerService {
     const ext = extMap[input.mimeType] || 'jpg';
     const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150);
     const storedFileName = `cheque-${astrologer.astrologer_id.toString()}-${Date.now()}.${ext}`;
-    const uploadsDir = path.resolve(process.cwd(), 'uploads', 'kyc');
-    fs.mkdirSync(uploadsDir, { recursive: true });
-    fs.writeFileSync(path.join(uploadsDir, storedFileName), buffer);
+    const objectKey = `astrologers/${astrologer.astrologer_id.toString()}/${storedFileName}`;
 
-    const fileUrl = `/uploads/kyc/${storedFileName}`;
+    let fileUrl: string;
+    if (supabaseStorageService.isConfigured()) {
+      const uploaded = await supabaseStorageService.uploadPrivateObject({
+        bucket: DEFAULT_KYC_BUCKET,
+        objectKey,
+        buffer,
+        contentType: input.mimeType,
+      });
+      fileUrl = uploaded.storageUri;
+    } else if (process.env.NODE_ENV === 'production') {
+      throw new AppError(
+        'Private Supabase Storage is required for KYC uploads in production.',
+        503,
+        'STORAGE_NOT_CONFIGURED'
+      );
+    } else {
+      const uploadsDir = path.resolve(process.cwd(), 'uploads', 'kyc');
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      fs.writeFileSync(path.join(uploadsDir, storedFileName), buffer);
+      fileUrl = `/uploads/kyc/${storedFileName}`;
+    }
     const existingKyc = astrologer.astrologer_kyc[0];
 
     const kyc = existingKyc

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { adminAstrologerController } from './admin-astrologer.controller';
+import { adminKycController } from './admin-kyc.controller';
 import { authenticateAdmin, requirePermission } from '../../common/middleware/auth.middleware';
 import { auditAdminWrites } from '../../common/middleware/admin-audit.middleware';
 import { validate } from '../../common/middleware/validate';
@@ -79,7 +80,17 @@ router.post(
   adminAstrologerController.reactivateAstrologer
 );
 
-// Document verification
+// Document verification & audited signed-URL / unmasked KYC viewer
+router.get(
+  '/:astrologerId/documents/:docId/signed-url',
+  requirePermission('kyc.view_unmasked'),
+  adminKycController.getSignedDocumentUrl
+);
+router.get(
+  '/:astrologerId/kyc/unmasked',
+  requirePermission('kyc.view_unmasked'),
+  adminKycController.getUnmaskedKyc
+);
 router.post(
   '/:astrologerId/documents/:docId/verify',
   requirePermission('kyc.verify'),
