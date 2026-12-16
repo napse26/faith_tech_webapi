@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { generateAgoraRtcToken } from './agora-token.util';
+import { activeCalls, authorizeRtcChannelParticipant } from '../calls/calls.routes';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import {
   computeAstrologerPermissions,
@@ -1818,9 +1819,21 @@ export class PartnerService {
   }
 
   async issueRtcToken(userId: bigint, input: RtcTokenRequestInput) {
+    const authorized = await authorizeRtcChannelParticipant({
+      userId,
+      sessionId: input.sessionId,
+      channelName: input.channelName,
+    });
+    if (authorized.role !== 'ASTROLOGER') {
+      throw new ForbiddenError(
+        'Partner RTC token requires assigned astrologer participation',
+        'CALL_ACCESS_DENIED'
+      );
+    }
+
     const uid = input.uid ?? Number(userId % BigInt(2147483647));
     return generateAgoraRtcToken({
-      channelName: input.channelName,
+      channelName: authorized.channelName,
       uid,
       role: input.role ?? 'publisher',
     });
@@ -1838,8 +1851,32 @@ export class PartnerService {
       throw new NotFoundError('Partner profile not found');
     }
 
-    const mode = input.mode ?? 'AUDIO';
-    const channelName = `consultation_${sessionId}`;
+    const live = activeCalls.get(sessionId);
+    if (live && live.astrologerId !== astrologer.astrologer_id.toString()) {
+      throw new ForbiddenError(
+        'You are not the target astrologer for this call session',
+        'CALL_ACCESS_DENIED'
+      );
+    }
+    if (!live) {
+      const billingSession = await prisma.consultation_billing_sessions.findUnique({
+        where: { session_id: sessionId },
+        select: { astrologer_id: true },
+      });
+      if (billingSession && billingSession.astrologer_id !== astrologer.astrologer_id) {
+        throw new ForbiddenError(
+          'You are not the target astrologer for this call session',
+          'CALL_ACCESS_DENIED'
+        );
+      }
+    }
+
+    const mode = input.mode ?? live?.mode ?? 'AUDIO';
+    const channelName = live?.channelName ?? `consultation_${sessionId}`;
+    if (live) {
+      if (live.expiryTimer) clearTimeout(live.expiryTimer);
+      live.status = 'ACTIVE';
+    }
     const uid = Number(astrologer.astrologer_id % BigInt(2147483647)) + 100000;
     const rtc = generateAgoraRtcToken({
       channelName,
@@ -1875,6 +1912,30 @@ export class PartnerService {
     });
     if (!astrologer) {
       throw new NotFoundError('Partner profile not found');
+    }
+
+    const live = activeCalls.get(sessionId);
+    if (live && live.astrologerId !== astrologer.astrologer_id.toString()) {
+      throw new ForbiddenError(
+        'You are not a participant in this call session',
+        'CALL_ACCESS_DENIED'
+      );
+    }
+    if (!live) {
+      const billingSession = await prisma.consultation_billing_sessions.findUnique({
+        where: { session_id: sessionId },
+        select: { astrologer_id: true },
+      });
+      if (billingSession && billingSession.astrologer_id !== astrologer.astrologer_id) {
+        throw new ForbiddenError(
+          'You are not a participant in this call session',
+          'CALL_ACCESS_DENIED'
+        );
+      }
+    } else {
+      if (live.expiryTimer) clearTimeout(live.expiryTimer);
+      live.status = 'ENDED';
+      activeCalls.delete(sessionId);
     }
 
     await prisma.astrologers.update({

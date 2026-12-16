@@ -92,12 +92,18 @@ export const createSupportTicketSchema = z.object({
   description: z.string().min(5).max(2000),
 });
 
-export const rtcTokenRequestSchema = z.object({
-  channelName: z.string().min(2).max(64),
-  uid: z.number().int().min(0).optional(),
-  role: z.enum(['publisher', 'subscriber']).default('publisher').optional(),
-  mode: z.enum(['AUDIO', 'VIDEO']).default('AUDIO').optional(),
-});
+export const rtcTokenRequestSchema = z
+  .object({
+    sessionId: z.string().min(2).max(100).optional(),
+    channelName: z.string().min(2).max(100).optional(),
+    uid: z.number().int().min(0).optional(),
+    role: z.enum(['publisher', 'subscriber']).default('publisher').optional(),
+    mode: z.enum(['AUDIO', 'VIDEO']).default('AUDIO').optional(),
+  })
+  .refine((d) => Boolean(d.sessionId || d.channelName), {
+    message: 'sessionId is required',
+    path: ['sessionId'],
+  });
 
 export const callActionSchema = z.object({
   mode: z.enum(['AUDIO', 'VIDEO']).default('AUDIO').optional(),

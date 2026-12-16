@@ -1,13 +1,47 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { walletService } from '../wallet/wallet.service';
-import { NotFoundError, BadRequestError, ConflictError } from '../../common/errors/app-error';
+import { NotFoundError, BadRequestError, ConflictError, ForbiddenError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
 import { platformSettingsService } from '../settings/platform-settings.service';
 
+export interface BillingActorContext {
+  userId: bigint;
+  tokenType?: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' | 'ASTROLOGER_ACCESS';
+}
+
 export class ConsultationBillingService {
+  /**
+   * Enforces strict participant ownership on consultation billing endpoints (G-09):
+   * Only the session's customer, the session's assigned astrologer, or an authenticated Admin may access/mutate.
+   */
+  private assertParticipantAccess(
+    session: {
+      customer_user_id: bigint;
+      astrologers?: { user_id: bigint } | null;
+    },
+    actor: BillingActorContext
+  ): void {
+    if (actor.tokenType === 'ADMIN_ACCESS') {
+      return;
+    }
+    if (session.customer_user_id === actor.userId) {
+      return;
+    }
+    if (session.astrologers?.user_id === actor.userId) {
+      return;
+    }
+    logger.warn(
+      { actorUserId: actor.userId.toString(), customerUserId: session.customer_user_id.toString() },
+      'Blocked unauthorized access attempt on consultation billing session'
+    );
+    throw new ForbiddenError(
+      'You are not a participant of this consultation billing session',
+      'BILLING_ACCESS_DENIED'
+    );
+  }
   /**
    * 1. Start billing for a consultation session
    */
@@ -24,6 +58,13 @@ export class ConsultationBillingService {
     const existing = await prisma.consultation_billing_sessions.findUnique({
       where: { session_id: sessionId }
     });
+
+    if (existing && existing.customer_user_id !== params.customerUserId) {
+      throw new ForbiddenError(
+        'Billing session belongs to a different customer',
+        'BILLING_ACCESS_DENIED'
+      );
+    }
 
     if (existing && existing.status === 'ACTIVE') {
       throw new ConflictError('Billing session is already active', 'BILLING_ALREADY_ACTIVE');
@@ -145,14 +186,16 @@ export class ConsultationBillingService {
   /**
    * 2. Pause billing
    */
-  async pauseBilling(sessionId: string) {
+  async pauseBilling(sessionId: string, actor: BillingActorContext) {
     const session = await prisma.consultation_billing_sessions.findUnique({
-      where: { session_id: sessionId }
+      where: { session_id: sessionId },
+      include: { astrologers: { select: { user_id: true } } }
     });
 
     if (!session) {
       throw new NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
     }
+    this.assertParticipantAccess(session, actor);
     if (session.status !== 'ACTIVE') {
       throw new BadRequestError(`Cannot pause session in ${session.status} state`, 'INVALID_SESSION_STATE');
     }
@@ -177,14 +220,16 @@ export class ConsultationBillingService {
   /**
    * 3. Resume billing
    */
-  async resumeBilling(sessionId: string) {
+  async resumeBilling(sessionId: string, actor: BillingActorContext) {
     const session = await prisma.consultation_billing_sessions.findUnique({
-      where: { session_id: sessionId }
+      where: { session_id: sessionId },
+      include: { astrologers: { select: { user_id: true } } }
     });
 
     if (!session) {
       throw new NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
     }
+    this.assertParticipantAccess(session, actor);
     if (session.status !== 'PAUSED' || !session.billing_paused_at) {
       throw new BadRequestError('Session is not paused', 'SESSION_NOT_PAUSED');
     }
@@ -213,7 +258,7 @@ export class ConsultationBillingService {
   /**
    * 4. Stop billing, settle charges & release unused holds
    */
-  async stopBilling(sessionId: string, params?: { reason?: string }) {
+  async stopBilling(sessionId: string, actor: BillingActorContext, params?: { reason?: string }) {
     const session = await prisma.consultation_billing_sessions.findUnique({
       where: { session_id: sessionId },
       include: { astrologers: true }
@@ -222,8 +267,9 @@ export class ConsultationBillingService {
     if (!session) {
       throw new NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
     }
+    this.assertParticipantAccess(session, actor);
     if (session.status === 'COMPLETED') {
-      return this.getBillingSummary(sessionId);
+      return this.getBillingSummary(sessionId, actor);
     }
 
     const now = new Date();
@@ -320,14 +366,16 @@ export class ConsultationBillingService {
   /**
    * 5. GET billing summary
    */
-  async getBillingSummary(sessionId: string) {
+  async getBillingSummary(sessionId: string, actor: BillingActorContext) {
     const session = await prisma.consultation_billing_sessions.findUnique({
-      where: { session_id: sessionId }
+      where: { session_id: sessionId },
+      include: { astrologers: { select: { user_id: true } } }
     });
 
     if (!session) {
       throw new NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
     }
+    this.assertParticipantAccess(session, actor);
 
     const now = new Date();
     const startedAt = session.billing_started_at || session.created_at || now;
@@ -362,7 +410,16 @@ export class ConsultationBillingService {
   /**
    * 6. GET billing breakdown entries
    */
-  async getBillingEntries(sessionId: string) {
+  async getBillingEntries(sessionId: string, actor: BillingActorContext) {
+    const session = await prisma.consultation_billing_sessions.findUnique({
+      where: { session_id: sessionId },
+      include: { astrologers: { select: { user_id: true } } }
+    });
+    if (!session) {
+      throw new NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
+    }
+    this.assertParticipantAccess(session, actor);
+
     const entries = await prisma.consultation_billing_entries.findMany({
       where: { session_id: sessionId },
       orderBy: { interval_index: 'asc' }
