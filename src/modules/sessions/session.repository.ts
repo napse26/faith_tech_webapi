@@ -5,6 +5,7 @@ export class SessionRepository {
   async createSession(
     data: {
       userId: bigint;
+      sessionType?: 'CUSTOMER' | 'ADMIN';
       refreshTokenHash: string;
       deviceId?: string;
       deviceType?: string;
@@ -18,6 +19,7 @@ export class SessionRepository {
     return tx.user_sessions.create({
       data: {
         user_id: data.userId,
+        session_type: data.sessionType || 'CUSTOMER',
         refresh_token_hash: data.refreshTokenHash,
         device_id: data.deviceId ? data.deviceId.slice(0, 255) : null,
         device_type: data.deviceType ? data.deviceType.slice(0, 20) : null,

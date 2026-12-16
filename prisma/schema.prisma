@@ -1094,6 +1094,7 @@ model user_roles {
 model user_sessions {
   id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id            BigInt
+  session_type       String    @default("CUSTOMER") @db.VarChar(20)
   device_id          String?   @db.VarChar(255)
   device_type        String?   @db.VarChar(20)
   device_name        String?   @db.VarChar(255)
@@ -1109,6 +1110,7 @@ model user_sessions {
   @@index([user_id, device_id], map: "idx_sessions_device")
   @@index([refresh_token_hash], map: "idx_sessions_token_hash")
   @@index([user_id], map: "idx_sessions_user_id")
+  @@index([user_id, session_type], map: "idx_sessions_user_type")
 }
 
 model users {

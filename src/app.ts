@@ -65,8 +65,13 @@ export function createApp(): Express {
       crossOriginResourcePolicy: { policy: 'cross-origin' }
     })
   );
-  const corsAllowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
-    .map((u) => u?.trim())
+  const corsAllowlist = [
+    env.FRONTEND_ASTROLOGER_URL,
+    env.FRONTEND_CUSTOMER_URL,
+    env.FRONTEND_ADMIN_URL
+  ]
+    .flatMap((u) => (u ? u.split(',') : []))
+    .map((u) => u.trim())
     .filter((u): u is string => Boolean(u));
 
   app.use(

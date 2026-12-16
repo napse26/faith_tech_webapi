@@ -26,9 +26,14 @@ export interface AuthenticatedSocket extends PresenceAwareSocket {
   sessionId?: string;
 }
 
-function getCorsOrigins(): string | string[] {
-  const allowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
-    .map((u) => u?.trim())
+export function getCorsOrigins(): string | string[] {
+  const allowlist = [
+    env.FRONTEND_ASTROLOGER_URL,
+    env.FRONTEND_CUSTOMER_URL,
+    env.FRONTEND_ADMIN_URL
+  ]
+    .flatMap((u) => (u ? u.split(',') : []))
+    .map((u) => u.trim())
     .filter((u): u is string => Boolean(u));
 
   if (allowlist.length > 0 && env.NODE_ENV === 'production') {

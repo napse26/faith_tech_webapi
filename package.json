@@ -13,6 +13,7 @@
     "prisma:push": "prisma db push",
     "prisma:seed": "tsx prisma/seed.ts",
     "prisma:seed:full": "tsx prisma/seed-comprehensive.ts",
+    "admin:bootstrap": "tsx src/scripts/bootstrap-super-admin.ts",
     "prisma:studio": "prisma studio",
     "test": "jest --runInBand --detectOpenHandles --forceExit",
     "test:unit": "jest tests/unit --runInBand",

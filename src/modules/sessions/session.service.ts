@@ -123,9 +123,13 @@ export class SessionService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + (env.REFRESH_TOKEN_TTL_DAYS || 30));
 
+    const sessionType: 'CUSTOMER' | 'ADMIN' =
+      params.tokenType === 'ADMIN_ACCESS' ? 'ADMIN' : 'CUSTOMER';
+
     const session = await sessionRepository.createSession(
       {
         userId: parsedUserId,
+        sessionType,
         refreshTokenHash,
         deviceId: params.deviceId,
         deviceType: params.deviceType,
@@ -189,6 +193,27 @@ export class SessionService {
     if (session.expires_at < new Date()) {
       await sessionRepository.revokeSession(session.id);
       throw new UnauthorizedError('Refresh token has expired', 'INVALID_REFRESH_TOKEN');
+    }
+
+    // Prevent cross-app refresh token privilege escalation (G-15):
+    // CUSTOMER refresh tokens cannot mint ADMIN_ACCESS tokens and vice-versa.
+    const expectedSessionType: 'CUSTOMER' | 'ADMIN' =
+      tokenType === 'ADMIN_ACCESS' ? 'ADMIN' : 'CUSTOMER';
+    const actualSessionType = (session.session_type || 'CUSTOMER').toUpperCase();
+    if (actualSessionType !== expectedSessionType) {
+      await sessionRepository.revokeSession(session.id);
+      await auditService.log({
+        userId: session.user_id,
+        eventType: 'auth.refresh_rejected_cross_type',
+        ipAddress,
+        deviceId: session.device_id || undefined,
+        status: 'FAILED',
+        failureReason: `Cross-surface refresh rejected (expected ${expectedSessionType}, got ${actualSessionType})`
+      });
+      throw new UnauthorizedError(
+        'Refresh token is not valid for this application surface',
+        'INVALID_REFRESH_TOKEN'
+      );
     }
 
     if (validateUser) {

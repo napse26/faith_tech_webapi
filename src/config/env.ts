@@ -28,6 +28,7 @@ const envSchema = z.object({
     .default('30000'),
   FRONTEND_ASTROLOGER_URL: z.string().optional().default(''),
   FRONTEND_CUSTOMER_URL: z.string().optional().default(''),
+  FRONTEND_ADMIN_URL: z.string().optional().default(''),
 
   JWT_ISSUER: z.string().default('dharmadarshan-api'),
   JWT_AUDIENCE: z.string().default('dharmadarshan-mobile'),

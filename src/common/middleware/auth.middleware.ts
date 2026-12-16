@@ -233,7 +233,7 @@ export async function authenticateCustomer(
   const token = authHeader.substring(7).trim();
   try {
     const payload = sessionService.verifyAccessToken(token);
-    if (payload.typ && payload.typ !== 'CUSTOMER_ACCESS') {
+    if (payload.typ !== 'CUSTOMER_ACCESS') {
       next(
         new UnauthorizedError(
           'Customer access token required. Please authenticate via Customer Login API (/api/v1/auth).',
