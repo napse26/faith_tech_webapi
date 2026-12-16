@@ -47,7 +47,10 @@ export class AdminAuthController {
    */
   public logout = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      await adminAuthService.logout(req.user!.sessionId, req.user!.userId);
+      await adminAuthService.logout(req.user!.sessionId, req.user!.userId, {
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      });
       res
         .status(200)
         .json(createSuccessResponse(null, 'Admin logged out successfully', req.traceId));
@@ -82,7 +85,12 @@ export class AdminAuthController {
       await adminAuthService.changePassword(
         req.user!.userId,
         req.body.currentPassword,
-        req.body.newPassword
+        req.body.newPassword,
+        req.user!.sessionId,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        }
       );
       res
         .status(200)

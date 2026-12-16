@@ -64,3 +64,13 @@ export class RateLimitError extends AppError {
     super(message, 429, errorCode);
   }
 }
+
+export class LockedError extends AppError {
+  constructor(
+    message = 'Account is temporarily locked.',
+    errorCode = 'ACCOUNT_LOCKED',
+    errors: ApiFieldError[] = []
+  ) {
+    super(message, 423, errorCode, errors);
+  }
+}

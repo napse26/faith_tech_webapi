@@ -2,12 +2,14 @@ import { prisma } from '../../config/database';
 import {
   BadRequestError,
   ForbiddenError,
+  LockedError,
   NotFoundError,
   UnauthorizedError,
 } from '../../common/errors/app-error';
 import { ADMIN_PANEL_ROLES } from '../../common/middleware/auth.middleware';
 import { sessionService } from '../sessions/session.service';
 import { auditService } from '../audit/audit.service';
+import { adminAuditService } from '../audit/admin-audit.service';
 import { hashAdminPassword, verifyAdminPassword } from './admin-password.util';
 import {
   resolveAdminPermissions,
@@ -151,21 +153,102 @@ export class AdminAuthService {
         status: 'FAILED',
         failureReason: 'INVALID_CREDENTIALS',
       });
+      await adminAuditService.record(
+        {
+          actorIdentifier: loginIdentifier,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.login_failed',
+          entityType: 'admin_user',
+          metadata: { reason: 'USER_NOT_FOUND', deviceId: input.deviceId ?? null },
+        }
+      );
       throw new UnauthorizedError('Invalid username/email or password.', 'INVALID_CREDENTIALS');
     }
 
     const adminRoles = this.assertActiveAdminUser(user);
 
+    const auditCtx = {
+      adminUserId: user.user_id,
+      actorIdentifier: user.email || loginIdentifier,
+      ipAddress: meta.ipAddress ?? null,
+      userAgent: meta.userAgent ?? null,
+    };
+
+    if (user.admin_details?.locked_until && user.admin_details.locked_until > new Date()) {
+      const remainingSeconds = Math.max(
+        1,
+        Math.ceil((user.admin_details.locked_until.getTime() - Date.now()) / 1000)
+      );
+      await adminAuditService.record(auditCtx, {
+        module: 'admin_auth',
+        action: 'admin_auth.login_failed',
+        entityType: 'admin_user',
+        entityId: user.user_id.toString(),
+        metadata: { reason: 'ACCOUNT_LOCKED', remainingSeconds },
+      });
+      throw new LockedError(
+        `Account is locked due to repeated failed login attempts. Try again in ${remainingSeconds} seconds.`,
+        'ACCOUNT_LOCKED',
+        [{ code: 'ACCOUNT_LOCKED', message: `Locked for ${remainingSeconds}s`, field: 'username' }]
+      );
+    }
+
     const isPasswordValid = await verifyAdminPassword(input.password, user.password_hash);
     if (!isPasswordValid) {
+      const nextAttempts = (user.admin_details?.failed_login_attempts ?? 0) + 1;
+      const shouldLock = nextAttempts >= 5;
+      const lockedUntil = shouldLock ? new Date(Date.now() + 15 * 60 * 1000) : null;
+
+      if (user.admin_details) {
+        await prisma.admin_details.update({
+          where: { user_id: user.user_id },
+          data: {
+            failed_login_attempts: nextAttempts,
+            locked_until: lockedUntil,
+            updated_on: new Date(),
+          },
+        });
+      }
+
       await auditService.log({
         userId: user.user_id,
         eventType: 'ADMIN_LOGIN_FAILED',
         ipAddress: meta.ipAddress,
         deviceId: input.deviceId,
         status: 'FAILED',
-        failureReason: 'INVALID_CREDENTIALS',
+        failureReason: shouldLock ? 'ACCOUNT_LOCKED' : 'INVALID_CREDENTIALS',
       });
+
+      await adminAuditService.record(auditCtx, {
+        module: 'admin_auth',
+        action: 'admin_auth.login_failed',
+        entityType: 'admin_user',
+        entityId: user.user_id.toString(),
+        metadata: { failedLoginAttempts: nextAttempts, locked: shouldLock },
+      });
+
+      if (shouldLock) {
+        await adminAuditService.record(auditCtx, {
+          module: 'admin_auth',
+          action: 'admin_auth.account_locked',
+          entityType: 'admin_user',
+          entityId: user.user_id.toString(),
+          metadata: {
+            failedLoginAttempts: nextAttempts,
+            lockedUntil: lockedUntil!.toISOString(),
+          },
+        });
+        throw new LockedError(
+          'Account locked for 15 minutes due to 5 consecutive failed login attempts.',
+          'ACCOUNT_LOCKED',
+          [{ code: 'ACCOUNT_LOCKED', message: 'Locked for 900s', field: 'username' }]
+        );
+      }
+
       throw new UnauthorizedError('Invalid username/email or password.', 'INVALID_CREDENTIALS');
     }
 
@@ -183,6 +266,18 @@ export class AdminAuthService {
         tx
       );
 
+      if (user.admin_details) {
+        await tx.admin_details.update({
+          where: { user_id: user.user_id },
+          data: {
+            failed_login_attempts: 0,
+            locked_until: null,
+            last_login_at: new Date(),
+            updated_on: new Date(),
+          },
+        });
+      }
+
       await auditService.log(
         {
           userId: user.user_id,
@@ -191,6 +286,18 @@ export class AdminAuthService {
           ipAddress: meta.ipAddress,
           deviceId: input.deviceId,
           status: 'SUCCESS',
+        },
+        tx
+      );
+
+      await adminAuditService.record(
+        auditCtx,
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.login_success',
+          entityType: 'admin_user',
+          entityId: user.user_id.toString(),
+          metadata: { deviceId: input.deviceId ?? null },
         },
         tx
       );
@@ -233,8 +340,26 @@ export class AdminAuthService {
     );
   }
 
-  async logout(sessionId: string, userId: bigint) {
+  async logout(
+    sessionId: string,
+    userId: bigint,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
     await sessionService.logout(sessionId, userId);
+    await adminAuditService.record(
+      {
+        adminUserId: userId,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+      },
+      {
+        module: 'admin_auth',
+        action: 'admin_auth.logout',
+        entityType: 'admin_user',
+        entityId: userId.toString(),
+        metadata: { sessionId },
+      }
+    );
   }
 
   async getMe(userId: bigint): Promise<AdminProfileDto> {
@@ -258,7 +383,13 @@ export class AdminAuthService {
     return this.mapAdminProfile(user, adminRoles, rbac);
   }
 
-  async changePassword(userId: bigint, currentPassword: string, newPassword: string) {
+  async changePassword(
+    userId: bigint,
+    currentPassword: string,
+    newPassword: string,
+    currentSessionId?: string,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ) {
     if (currentPassword === newPassword) {
       throw new BadRequestError(
         'New password must be different from current password.',
@@ -288,15 +419,47 @@ export class AdminAuthService {
     }
 
     const newHash = await hashAdminPassword(newPassword);
-    await prisma.users.update({
-      where: { user_id: userId },
-      data: { password_hash: newHash, updated_on: new Date() },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.users.update({
+        where: { user_id: userId },
+        data: { password_hash: newHash, updated_on: new Date() },
+      });
 
-    await auditService.log({
-      userId,
-      eventType: 'ADMIN_PASSWORD_CHANGED',
-      status: 'SUCCESS',
+      await tx.user_sessions.updateMany({
+        where: {
+          user_id: userId,
+          session_type: 'ADMIN',
+          revoked_at: null,
+          ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+        },
+        data: { revoked_at: new Date() },
+      });
+
+      await auditService.log(
+        {
+          userId,
+          eventType: 'ADMIN_PASSWORD_CHANGED',
+          status: 'SUCCESS',
+        },
+        tx
+      );
+
+      await adminAuditService.record(
+        {
+          adminUserId: userId,
+          actorIdentifier: user.email || user.mobile_no,
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+        },
+        {
+          module: 'admin_auth',
+          action: 'admin_auth.password_changed',
+          entityType: 'admin_user',
+          entityId: userId.toString(),
+          metadata: { otherSessionsRevoked: true },
+        },
+        tx
+      );
     });
   }
 }
