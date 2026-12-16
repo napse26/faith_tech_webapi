@@ -46,6 +46,55 @@ model admin_audit_logs {
   @@index([entity_type, entity_id, created_at(sort: Desc)], map: "idx_admin_audit_entity_created")
 }
 
+model admin_permissions {
+  permission_id           BigInt                    @id @default(autoincrement())
+  permission_key          String                    @unique @db.VarChar(120)
+  module                  String                    @db.VarChar(60)
+  label                   String                    @db.VarChar(200)
+  description             String?
+  is_sensitive            Boolean                   @default(false)
+  created_at              DateTime                  @default(now()) @db.Timestamptz(6)
+  admin_group_permissions admin_group_permissions[]
+
+  @@index([module], map: "idx_admin_permissions_module")
+}
+
+model admin_groups {
+  group_id                String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug                    String                    @unique @db.VarChar(80)
+  name                    String                    @unique @db.VarChar(120)
+  description             String?
+  is_system               Boolean                   @default(false)
+  is_active               Boolean                   @default(true)
+  created_at              DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime                  @default(now()) @db.Timestamptz(6)
+  admin_group_permissions admin_group_permissions[]
+  admin_user_groups       admin_user_groups[]
+}
+
+model admin_group_permissions {
+  group_id          String            @db.Uuid
+  permission_id     BigInt
+  assigned_at       DateTime          @default(now()) @db.Timestamptz(6)
+  admin_groups      admin_groups      @relation(fields: [group_id], references: [group_id], onDelete: Cascade, onUpdate: NoAction)
+  admin_permissions admin_permissions @relation(fields: [permission_id], references: [permission_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([group_id, permission_id])
+}
+
+model admin_user_groups {
+  user_id     BigInt
+  group_id    String       @db.Uuid
+  assigned_by BigInt?
+  assigned_at DateTime     @default(now()) @db.Timestamptz(6)
+  users       users        @relation("admin_user_groups_user", fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  assigner    users?       @relation("admin_user_groups_assigned_by", fields: [assigned_by], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
+  admin_groups admin_groups @relation(fields: [group_id], references: [group_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([user_id, group_id])
+  @@index([group_id], map: "idx_admin_user_groups_group")
+}
+
 model admin_details {
   admin_detail_id BigInt    @id @default(autoincrement())
   user_id         BigInt    @unique
@@ -1158,6 +1207,8 @@ model users {
   account_deletion_requests                            account_deletion_requests[]
   admin_audit_logs                                     admin_audit_logs[]
   admin_details                                        admin_details?
+  admin_user_groups_member                             admin_user_groups[] @relation("admin_user_groups_user")
+  admin_user_groups_assigned                           admin_user_groups[] @relation("admin_user_groups_assigned_by")
   appointments                                         appointments[]
   astrologer_documents                                 astrologer_documents[]
   astrologer_kyc                                       astrologer_kyc[]
