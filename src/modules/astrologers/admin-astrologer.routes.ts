@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { adminAstrologerController } from './admin-astrologer.controller';
 import { adminKycController } from './admin-kyc.controller';
+import {
+  verifyDocumentDecisionSchema,
+  verifyKycDecisionSchema,
+  verifyQualificationSchema,
+} from './admin-kyc.schemas';
 import { authenticateAdmin, requirePermission } from '../../common/middleware/auth.middleware';
 import { auditAdminWrites } from '../../common/middleware/admin-audit.middleware';
 import { validate } from '../../common/middleware/validate';
@@ -63,8 +68,7 @@ router.post(
 router.post(
   '/:astrologerId/approve-go-live',
   requirePermission('kyc.verify'),
-  validate({ body: adminApproveGoLiveSchema }),
-  adminAstrologerController.approveGoLive
+  adminKycController.approveGoLive
 );
 router.post(
   '/:astrologerId/reject',
@@ -96,10 +100,22 @@ router.get(
   adminKycController.getUnmaskedKyc
 );
 router.post(
+  '/:astrologerId/kyc/verify',
+  requirePermission('kyc.verify'),
+  validate({ body: verifyKycDecisionSchema }),
+  adminKycController.verifyKycRecord
+);
+router.post(
+  '/:astrologerId/qualifications/:qualId/verify',
+  requirePermission('kyc.verify'),
+  validate({ body: verifyQualificationSchema }),
+  adminKycController.verifyQualification
+);
+router.post(
   '/:astrologerId/documents/:docId/verify',
   requirePermission('kyc.verify'),
-  validate({ body: adminVerifyDocumentSchema }),
-  adminAstrologerController.verifyDocument
+  validate({ body: verifyDocumentDecisionSchema }),
+  adminKycController.verifyDocument
 );
 
 export const adminAstrologerRoutes = router;

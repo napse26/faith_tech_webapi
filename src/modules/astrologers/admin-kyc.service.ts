@@ -1,6 +1,6 @@
 import { Request } from 'express';
 import { prisma } from '../../config/database';
-import { NotFoundError } from '../../common/errors/app-error';
+import { ConflictError, NotFoundError } from '../../common/errors/app-error';
 import {
   parseSupabaseStorageUri,
   supabaseStorageService,
@@ -377,6 +377,311 @@ export class AdminKycService {
       cancelledChequeSignedUrl,
       verificationStatus: kyc.verification_status,
       digilockerVerified: Boolean(kyc.digilocker_verified),
+    };
+  }
+
+  async verifyDocument(
+    req: Request,
+    astrologerId: bigint,
+    docId: string,
+    input: { status: 'VERIFIED' | 'REJECTED'; rejectionReason?: string }
+  ) {
+    const doc = await prisma.astrologer_documents.findFirst({
+      where: { document_id: docId, astrologer_id: astrologerId },
+    });
+    if (!doc) {
+      throw new NotFoundError('Astrologer document not found.', 'DOCUMENT_NOT_FOUND');
+    }
+
+    const adminUserId = req.user!.userId;
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.astrologer_documents.update({
+        where: { document_id: docId },
+        data: {
+          verification_status: input.status,
+          rejection_reason: input.status === 'REJECTED' ? input.rejectionReason ?? null : null,
+          verified_by: adminUserId,
+          verified_at: new Date(),
+        },
+      });
+
+      await tx.partner_notifications.create({
+        data: {
+          astrologer_id: astrologerId,
+          category: 'KYC',
+          title:
+            input.status === 'VERIFIED'
+              ? `Document Verified: ${doc.document_type}`
+              : `Document Action Required: ${doc.document_type}`,
+          body:
+            input.status === 'VERIFIED'
+              ? `Your ${doc.document_type} document has been verified.`
+              : `Your ${doc.document_type} was rejected: ${input.rejectionReason}. Please upload a clear replacement.`,
+          deep_link: '/partner/kyc',
+          metadata: {
+            documentId: docId,
+            documentType: doc.document_type,
+            status: input.status,
+          },
+        },
+      });
+
+      await adminAuditService.record(
+        req,
+        {
+          module: 'kyc',
+          action:
+            input.status === 'VERIFIED'
+              ? 'kyc.document_verified'
+              : 'kyc.document_rejected',
+          entityType: 'astrologer_document',
+          entityId: docId,
+          before: {
+            verificationStatus: doc.verification_status,
+            rejectionReason: doc.rejection_reason,
+          },
+          after: {
+            verificationStatus: row.verification_status,
+            rejectionReason: row.rejection_reason,
+          },
+          reason: input.rejectionReason ?? null,
+        },
+        tx
+      );
+
+      return row;
+    });
+
+    return {
+      documentId: updated.document_id,
+      documentType: updated.document_type,
+      verificationStatus: updated.verification_status,
+      rejectionReason: updated.rejection_reason,
+      verifiedAt: updated.verified_at,
+    };
+  }
+
+  async verifyKycRecord(
+    req: Request,
+    astrologerId: bigint,
+    input: { target: 'PAN' | 'BANK' | 'OVERALL'; status: 'VERIFIED' | 'REJECTED'; rejectionReason?: string }
+  ) {
+    const astrologer = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      include: {
+        astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } },
+        astrologer_documents: true,
+      },
+    });
+    if (!astrologer || astrologer.astrologer_kyc.length === 0) {
+      throw new NotFoundError('KYC record not found for astrologer.', 'KYC_NOT_FOUND');
+    }
+
+    const kyc = astrologer.astrologer_kyc[0];
+    const docs = astrologer.astrologer_documents || [];
+
+    if (input.target === 'OVERALL' && input.status === 'VERIFIED') {
+      const missing = getMissingMandatoryDocTypes(docs.map((d) => d.document_type));
+      const unverifiedDocs = docs.filter((d) => d.verification_status !== 'VERIFIED');
+      if (missing.length > 0 || unverifiedDocs.length > 0) {
+        throw new ConflictError(
+          `Cannot mark overall KYC VERIFIED while documents are missing (${missing.join(', ') || 'none'}) or unverified (${unverifiedDocs.length}).`,
+          'KYC_DOCUMENTS_INCOMPLETE'
+        );
+      }
+    }
+
+    const adminUserId = req.user!.userId;
+    const updateData: Record<string, unknown> = { updated_on: new Date() };
+    if (input.target === 'PAN') {
+      updateData.pan_verification_status = input.status;
+      updateData.pan_rejection_reason =
+        input.status === 'REJECTED' ? input.rejectionReason ?? null : null;
+    } else {
+      updateData.verification_status = input.status;
+      updateData.approved_by = adminUserId;
+      updateData.approved_on = new Date();
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.astrologer_kyc.update({
+        where: { astrologer_kyc_id: kyc.astrologer_kyc_id },
+        data: updateData,
+      });
+
+      await tx.partner_notifications.create({
+        data: {
+          astrologer_id: astrologerId,
+          category: 'KYC',
+          title:
+            input.status === 'VERIFIED'
+              ? `KYC ${input.target} Verified`
+              : `KYC ${input.target} Rejected`,
+          body:
+            input.status === 'VERIFIED'
+              ? `Your ${input.target} verification is complete.`
+              : `Your ${input.target} verification was rejected: ${input.rejectionReason}. Please update and resubmit.`,
+          deep_link: '/partner/kyc',
+          metadata: {
+            kycId: kyc.astrologer_kyc_id.toString(),
+            target: input.target,
+            status: input.status,
+          },
+        },
+      });
+
+      await adminAuditService.record(
+        req,
+        {
+          module: 'kyc',
+          action:
+            input.status === 'VERIFIED' ? 'kyc.record_verified' : 'kyc.record_rejected',
+          entityType: 'astrologer_kyc',
+          entityId: kyc.astrologer_kyc_id.toString(),
+          before: {
+            target: input.target,
+            verificationStatus: kyc.verification_status,
+            panVerificationStatus: kyc.pan_verification_status,
+          },
+          after: {
+            target: input.target,
+            verificationStatus: row.verification_status,
+            panVerificationStatus: row.pan_verification_status,
+          },
+          reason: input.rejectionReason ?? null,
+        },
+        tx
+      );
+
+      return row;
+    });
+
+    return {
+      kycId: updated.astrologer_kyc_id.toString(),
+      target: input.target,
+      verificationStatus: updated.verification_status,
+      panVerificationStatus: updated.pan_verification_status,
+      panRejectionReason: updated.pan_rejection_reason,
+    };
+  }
+
+  async verifyQualification(
+    req: Request,
+    astrologerId: bigint,
+    qualId: string,
+    input: { status: 'VERIFIED' | 'REJECTED'; rejectionReason?: string }
+  ) {
+    const qual = await prisma.astrologer_qualifications.findFirst({
+      where: { qualification_id: qualId, astrologer_id: astrologerId },
+    });
+    if (!qual) {
+      throw new NotFoundError('Qualification not found.', 'QUALIFICATION_NOT_FOUND');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.astrologer_qualifications.update({
+        where: { qualification_id: qualId },
+        data: {
+          verification_status: input.status,
+          verified_by: req.user!.userId,
+          verified_on: new Date(),
+        },
+      });
+
+      await adminAuditService.record(
+        req,
+        {
+          module: 'kyc',
+          action:
+            input.status === 'VERIFIED'
+              ? 'kyc.qualification_verified'
+              : 'kyc.qualification_rejected',
+          entityType: 'astrologer_qualification',
+          entityId: qualId,
+          before: { verificationStatus: qual.verification_status },
+          after: { verificationStatus: row.verification_status },
+          reason: input.rejectionReason ?? null,
+        },
+        tx
+      );
+
+      return row;
+    });
+
+    return {
+      qualificationId: updated.qualification_id,
+      verificationStatus: updated.verification_status,
+      verifiedOn: updated.verified_on,
+    };
+  }
+
+  async approveGoLive(req: Request, astrologerId: bigint) {
+    const astrologer = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      include: {
+        astrologer_kyc: { take: 1, orderBy: { created_on: 'desc' } },
+        astrologer_documents: true,
+      },
+    });
+    if (!astrologer) {
+      throw new NotFoundError('Astrologer not found.', 'ASTROLOGER_NOT_FOUND');
+    }
+
+    const kyc = astrologer.astrologer_kyc[0];
+    if (!kyc || kyc.verification_status !== 'VERIFIED') {
+      throw new ConflictError(
+        'Overall KYC must be VERIFIED before approving Go-Live.',
+        'KYC_NOT_VERIFIED'
+      );
+    }
+
+    const docs = astrologer.astrologer_documents || [];
+    const missing = getMissingMandatoryDocTypes(docs.map((d) => d.document_type));
+    const unverifiedDocs = docs.filter((d) => d.verification_status !== 'VERIFIED');
+    if (missing.length > 0 || unverifiedDocs.length > 0) {
+      throw new ConflictError(
+        'All mandatory KYC documents must be VERIFIED before Go-Live.',
+        'KYC_DOCUMENTS_INCOMPLETE'
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.astrologers.update({
+        where: { astrologer_id: astrologerId },
+        data: {
+          onboarding_status: 'SELECTED',
+          go_live_approved_at: new Date(),
+          updated_on: new Date(),
+        },
+      });
+
+      await tx.partner_notifications.create({
+        data: {
+          astrologer_id: astrologerId,
+          category: 'KYC',
+          title: 'You are approved to Go Live!',
+          body: 'Your KYC and documents are verified. You can now go online and accept consultations.',
+          deep_link: '/partner/dashboard',
+        },
+      });
+
+      await adminAuditService.record(
+        req,
+        {
+          module: 'kyc',
+          action: 'kyc.go_live_approved',
+          entityType: 'astrologer',
+          entityId: astrologerId.toString(),
+          before: { onboardingStatus: astrologer.onboarding_status },
+          after: { onboardingStatus: 'SELECTED' },
+        },
+        tx
+      );
+    });
+
+    return {
+      astrologerId: astrologerId.toString(),
+      onboardingStatus: 'SELECTED',
     };
   }
 }
