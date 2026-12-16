@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
+import { logger } from '../utils/logger';
+import { resolveAdminPermissions } from '../../modules/admin-rbac/rbac-resolver.service';
 import { assertAccountCanAuthenticate } from '../../modules/astrologer-auth/astrologer-eligibility';
 import {
   authenticateAstrologer,
@@ -34,6 +36,8 @@ export interface AuthenticatedUser {
   roles: string[];
   status: string;
   tokenType?: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' | 'ASTROLOGER_ACCESS';
+  groups?: Array<{ id: string; slug: string; name: string }>;
+  permissions?: string[];
 }
 
 declare global {
@@ -293,7 +297,7 @@ export async function authenticateAdmin(
       return;
     }
 
-    await authenticate(req, res, (err?: any) => {
+    await authenticate(req, res, async (err?: any) => {
       if (err) {
         next(err);
         return;
@@ -308,7 +312,33 @@ export async function authenticateAdmin(
         );
         return;
       }
-      next();
+
+      try {
+        const resolved = await resolveAdminPermissions(req.user.userId);
+        if (resolved.groups.length === 0) {
+          logger.warn(
+            {
+              event: 'rbac.no_group_assigned',
+              userId: req.user.userId.toString(),
+              method: req.method,
+              path: req.originalUrl,
+            },
+            'rbac.no_group_assigned'
+          );
+          next(
+            new ForbiddenError(
+              'Admin account is not assigned to any active permission group.',
+              'NO_ADMIN_GROUP_ASSIGNED'
+            )
+          );
+          return;
+        }
+        req.user.groups = resolved.groups;
+        req.user.permissions = resolved.permissions;
+        next();
+      } catch (resolveErr) {
+        next(resolveErr);
+      }
     });
   } catch (error) {
     next(error);
@@ -331,6 +361,82 @@ export function requireRole(...allowedRoles: string[]) {
 
     if (!hasRole) {
       next(new ForbiddenError(`Access denied. Required roles: ${allowedRoles.join(', ')}`, 'FORBIDDEN'));
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Group-derived permission enforcement (zero hardcoded role names).
+ * Requires ALL listed permission keys to be present in req.user.permissions.
+ */
+export function requirePermission(...requiredKeys: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
+      return;
+    }
+
+    const granted = new Set(req.user.permissions || []);
+    const missing = requiredKeys.filter((k) => !granted.has(k));
+
+    if (missing.length > 0) {
+      logger.warn(
+        {
+          event: 'rbac.permission_denied',
+          userId: req.user.userId.toString(),
+          requiredPermissions: requiredKeys,
+          missingPermissions: missing,
+          method: req.method,
+          path: req.originalUrl,
+        },
+        'rbac.permission_denied'
+      );
+      next(
+        new ForbiddenError(
+          `Access denied. Missing required permission: ${missing.join(', ')}`,
+          'INSUFFICIENT_PERMISSION'
+        )
+      );
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Requires AT LEAST ONE of the listed permission keys to be present in req.user.permissions.
+ */
+export function requireAnyPermission(...keys: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
+      return;
+    }
+
+    const granted = new Set(req.user.permissions || []);
+    const hasAny = keys.some((k) => granted.has(k));
+
+    if (!hasAny) {
+      logger.warn(
+        {
+          event: 'rbac.permission_denied',
+          userId: req.user.userId.toString(),
+          requiredAnyPermissions: keys,
+          method: req.method,
+          path: req.originalUrl,
+        },
+        'rbac.permission_denied'
+      );
+      next(
+        new ForbiddenError(
+          `Access denied. Requires one of: ${keys.join(', ')}`,
+          'INSUFFICIENT_PERMISSION'
+        )
+      );
       return;
     }
 

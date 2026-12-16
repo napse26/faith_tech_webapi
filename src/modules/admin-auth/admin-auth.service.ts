@@ -9,6 +9,10 @@ import { ADMIN_PANEL_ROLES } from '../../common/middleware/auth.middleware';
 import { sessionService } from '../sessions/session.service';
 import { auditService } from '../audit/audit.service';
 import { hashAdminPassword, verifyAdminPassword } from './admin-password.util';
+import {
+  resolveAdminPermissions,
+  ResolvedAdminRbac,
+} from '../admin-rbac/rbac-resolver.service';
 
 export interface AdminProfileDto {
   userId: number;
@@ -22,6 +26,8 @@ export interface AdminProfileDto {
   isSuperAdmin: boolean;
   role: string;
   roles: string[];
+  groups: Array<{ id: string; slug: string; name: string }>;
+  permissions: string[];
   status: string;
 }
 
@@ -72,7 +78,8 @@ export class AdminAuthService {
         is_super_admin: boolean | null;
       } | null;
     },
-    adminRoles: string[]
+    adminRoles: string[],
+    rbac?: ResolvedAdminRbac
   ): AdminProfileDto {
     const details = user.admin_details;
     const derivedName =
@@ -92,6 +99,8 @@ export class AdminAuthService {
       isSuperAdmin: Boolean(details?.is_super_admin || adminRoles.includes('SUPER_ADMIN')),
       role: adminRoles.includes('SUPER_ADMIN') ? 'SUPER_ADMIN' : adminRoles[0],
       roles: adminRoles,
+      groups: rbac?.groups || [],
+      permissions: rbac?.permissions || [],
       status: user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE'),
     };
   }
@@ -189,12 +198,14 @@ export class AdminAuthService {
       return issued;
     });
 
+    const rbac = await resolveAdminPermissions(user.user_id);
+
     return {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       tokenType: 'Bearer' as const,
       expiresIn: tokens.expiresIn,
-      admin: this.mapAdminProfile(user, adminRoles),
+      admin: this.mapAdminProfile(user, adminRoles, rbac),
     };
   }
 
@@ -243,7 +254,8 @@ export class AdminAuthService {
     }
 
     const adminRoles = this.assertActiveAdminUser(user);
-    return this.mapAdminProfile(user, adminRoles);
+    const rbac = await resolveAdminPermissions(user.user_id);
+    return this.mapAdminProfile(user, adminRoles, rbac);
   }
 
   async changePassword(userId: bigint, currentPassword: string, newPassword: string) {

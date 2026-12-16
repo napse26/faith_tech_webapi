@@ -11,6 +11,7 @@ import {
   registerPresenceSocketHandlers,
   PresenceAwareSocket
 } from '../modules/astrologer-presence/sockets/presence.gateway';
+import { resolveAdminPermissions } from '../modules/admin-rbac/rbac-resolver.service';
 
 let io: SocketIOServer | null = null;
 let redisPubClient: Redis | null = null;
@@ -152,6 +153,11 @@ export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServ
       socket.userId = userId;
       socket.userRoles = userRoles;
       socket.userRole = userRoles[0];
+
+      if (payload.typ === 'ADMIN_ACCESS') {
+        const resolved = await resolveAdminPermissions(userId);
+        socket.adminPermissions = resolved.permissions;
+      }
 
       const rawDeviceId = socket.handshake.auth?.deviceId || socket.handshake.headers?.['x-device-id'];
       if (rawDeviceId && typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0) {

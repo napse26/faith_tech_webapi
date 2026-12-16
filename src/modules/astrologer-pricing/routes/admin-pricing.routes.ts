@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticateAdmin } from '../../../common/middleware/auth.middleware';
+import { authenticateAdmin, requirePermission } from '../../../common/middleware/auth.middleware';
 import { auditAdminWrites } from '../../../common/middleware/admin-audit.middleware';
 import { validate } from '../../../common/middleware/validate';
 import { requirePricingChecker } from '../middleware/maker-checker.middleware';
@@ -13,27 +13,31 @@ import {
 
 const router = Router();
 
-router.use(authenticateAdmin, requirePricingChecker, auditAdminWrites('pricing'));
+router.use(authenticateAdmin, auditAdminWrites('pricing'));
 
-router.get('/overview', adminPricingController.getOverview);
+router.get('/overview', requirePermission('pricing.read'), adminPricingController.getOverview);
 router.get(
   '/history',
+  requirePermission('pricing.read'),
   validate({ query: adminPricingHistoryQuerySchema }),
   adminPricingController.getHistory
 );
 router.get(
   '/requests',
+  requirePermission('pricing.read'),
   validate({ query: adminPricingRequestsQuerySchema }),
   adminPricingController.getRequests
 );
-router.get('/requests/:requestId', adminPricingController.getRequestDetails);
+router.get('/requests/:requestId', requirePermission('pricing.read'), adminPricingController.getRequestDetails);
 router.post(
   '/requests/:requestId/approve',
+  requirePricingChecker,
   validate({ body: approvePricingRequestSchema }),
   adminPricingController.approveRequest
 );
 router.post(
   '/requests/:requestId/reject',
+  requirePricingChecker,
   validate({ body: rejectPricingRequestSchema }),
   adminPricingController.rejectRequest
 );

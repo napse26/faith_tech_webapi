@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { adminAstrologerController } from './admin-astrologer.controller';
-import { authenticateAdmin, requireRole } from '../../common/middleware/auth.middleware';
+import { authenticateAdmin, requirePermission } from '../../common/middleware/auth.middleware';
 import { auditAdminWrites } from '../../common/middleware/admin-audit.middleware';
 import { validate } from '../../common/middleware/validate';
 import {
@@ -16,63 +16,73 @@ import {
 
 const router = Router();
 
-// Protect all admin astrologer endpoints with ADMIN or SUPER_ADMIN role
-router.use(authenticateAdmin, requireRole('ADMIN', 'SUPER_ADMIN'), auditAdminWrites('astrologers'));
+// Protect all admin astrologer endpoints with group-derived RBAC permissions
+router.use(authenticateAdmin, auditAdminWrites('astrologers'));
 
 // List and view applications
-router.get('/', adminAstrologerController.listApplications);
-router.get('/:astrologerId', adminAstrologerController.getApplicationDetails);
-router.get('/:astrologerId/audit-history', adminAstrologerController.getAuditHistory);
+router.get('/', requirePermission('astrologers.read'), adminAstrologerController.listApplications);
+router.get('/:astrologerId', requirePermission('astrologers.read'), adminAstrologerController.getApplicationDetails);
+router.get('/:astrologerId/audit-history', requirePermission('astrologers.read'), adminAstrologerController.getAuditHistory);
 
 // Status transitions & actions
 router.post(
   '/:astrologerId/request-changes',
+  requirePermission('astrologers.review'),
   validate({ body: adminRequestChangesSchema }),
   adminAstrologerController.requestChanges
 );
 router.post(
   '/:astrologerId/shortlist',
+  requirePermission('astrologers.review'),
   validate({ body: adminShortlistApplicationSchema }),
   adminAstrologerController.shortlistApplication
 );
 router.post(
   '/:astrologerId/evaluate',
+  requirePermission('astrologers.review'),
   validate({ body: adminEvaluateApplicationSchema }),
   adminAstrologerController.evaluateApplication
 );
 router.post(
   '/:astrologerId/complete-evaluation',
+  requirePermission('astrologers.review'),
   validate({ body: adminEvaluateApplicationSchema }),
   adminAstrologerController.completeEvaluation
 );
 router.post(
   '/:astrologerId/approve',
+  requirePermission('astrologers.approve'),
   validate({ body: adminApproveApplicationSchema }),
   adminAstrologerController.approveApplication
 );
 router.post(
   '/:astrologerId/approve-go-live',
+  requirePermission('kyc.verify'),
   validate({ body: adminApproveGoLiveSchema }),
   adminAstrologerController.approveGoLive
 );
 router.post(
   '/:astrologerId/reject',
+  requirePermission('astrologers.approve'),
   validate({ body: adminRejectApplicationSchema }),
   adminAstrologerController.rejectApplication
 );
 router.post(
   '/:astrologerId/suspend',
+  requirePermission('astrologers.suspend'),
   validate({ body: adminSuspendAstrologerSchema }),
   adminAstrologerController.suspendAstrologer
 );
 router.post(
   '/:astrologerId/reactivate',
+  requirePermission('astrologers.suspend'),
   adminAstrologerController.reactivateAstrologer
 );
 
 // Document verification
 router.post(
   '/:astrologerId/documents/:docId/verify',
+  requirePermission('kyc.verify'),
   validate({ body: adminVerifyDocumentSchema }),
   adminAstrologerController.verifyDocument
 );
