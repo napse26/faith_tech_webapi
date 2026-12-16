@@ -19,7 +19,7 @@ const optionalGatewayEnum = z.preprocess(
     const cleaned = emptyToUndefined(val);
     return typeof cleaned === 'string' ? cleaned.trim().toUpperCase() : cleaned;
   },
-  z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).optional()
+  z.enum(['RAZORPAY']).optional()
 );
 
 export const topupOrderSchema = z

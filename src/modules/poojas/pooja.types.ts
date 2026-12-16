@@ -68,6 +68,9 @@ export interface CancelBookingDto {
 export interface SimulatePaymentDto {
   paymentMethod?: string;
   transactionId?: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpaySignature?: string;
 }
 
 export interface BookingFeedbackDto {

@@ -1,5 +1,6 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
-import { BadRequestError, NotFoundError, ForbiddenError, ConflictError } from '../../common/errors/app-error';
+import { AppError, BadRequestError, NotFoundError, ForbiddenError, ConflictError } from '../../common/errors/app-error';
 import {
   WalletMutationInput,
   WalletMutationResult,
@@ -8,6 +9,7 @@ import {
   WalletTransactionFilter,
   CreateTopupOrderDto,
   VerifyTopupDto,
+  VerifyTopupInternalOptions,
   CreateHoldDto,
   CaptureHoldDto,
   ReleaseHoldDto,
@@ -1080,10 +1082,52 @@ export class WalletService {
   }
 
   /**
+   * Resolves authoritative GST percentage (defaults to locked 18.00%; reads platform_settings.gst_pct when present).
+   */
+  private async getConfiguredGstPercentage(): Promise<Prisma.Decimal> {
+    try {
+      const rows = await prisma.$queryRaw<Array<{ value_json: unknown }>>`
+        SELECT value_json FROM platform_settings WHERE key = 'gst_pct' LIMIT 1
+      `;
+      if (rows.length > 0 && rows[0].value_json !== null && rows[0].value_json !== undefined) {
+        const rawVal =
+          typeof rows[0].value_json === 'object' && rows[0].value_json !== null && 'value' in (rows[0].value_json as Record<string, unknown>)
+            ? (rows[0].value_json as Record<string, unknown>).value
+            : rows[0].value_json;
+        const parsed = new Prisma.Decimal(String(rawVal));
+        if (parsed.gte(0) && parsed.lte(100)) {
+          return parsed.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        }
+      }
+    } catch {
+      // platform_settings table may not exist prior to T-0014 migration; fall back to locked 18%
+    }
+    return new Prisma.Decimal('18.00');
+  }
+
+  /**
    * 16. POST /api/v1/payments/orders: Create Payment Order
+   * Constitution D-0005: 18% GST added ON TOP of recharge (pay 118, get 100 credit).
+   * Closes G-01: Rejects non-Razorpay gateways and fails closed when Razorpay is unconfigured.
    */
   async createTopupOrder(userId: bigint, dto: CreateTopupOrderDto) {
-    const [wallet, plan, limits] = await Promise.all([
+    const paymentGateway = (dto.paymentGateway || 'RAZORPAY').toString().trim().toUpperCase();
+    if (paymentGateway !== 'RAZORPAY') {
+      throw new BadRequestError(
+        `Unsupported payment gateway "${paymentGateway}". Only RAZORPAY is supported.`,
+        'UNSUPPORTED_PAYMENT_GATEWAY'
+      );
+    }
+
+    if (!isRazorpayConfigured()) {
+      throw new AppError(
+        'Payment gateway is currently not configured',
+        503,
+        'PAYMENT_GATEWAY_NOT_CONFIGURED'
+      );
+    }
+
+    const [wallet, plan, limits, gstPercentage] = await Promise.all([
       this.getOrCreateWallet(userId),
       dto.planId
         ? prisma.wallet_recharge_plans.findUnique({
@@ -1091,72 +1135,99 @@ export class WalletService {
           })
         : Promise.resolve(null),
       this.getLimits(),
+      this.getConfiguredGstPercentage(),
     ]);
 
     if (wallet.status === 'BLOCKED') {
       throw new ForbiddenError('Wallet is currently blocked. Recharge is disabled.', 'WALLET_BLOCKED');
     }
 
-    let amount = dto.amount;
-    let bonusAmount = 0;
+    let rawBaseAmount = dto.amount;
+    let bonusDecimal = new Prisma.Decimal(0);
     let planId: string | null = null;
 
     if (dto.planId) {
       if (!plan || !plan.is_active) {
         throw new NotFoundError('Selected recharge plan is not active or not found', 'PLAN_NOT_FOUND');
       }
-      amount = Number(plan.recharge_amount);
-      bonusAmount = Number(plan.bonus_amount);
+      rawBaseAmount = Number(plan.recharge_amount);
+      bonusDecimal = new Prisma.Decimal(plan.bonus_amount ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       planId = plan.plan_id;
     }
 
-    if (!amount || amount <= 0) {
+    if (!rawBaseAmount || rawBaseAmount <= 0 || !Number.isFinite(rawBaseAmount)) {
       throw new BadRequestError('Top-up amount must be greater than zero', 'INVALID_AMOUNT');
     }
 
-    if (amount < limits.min_recharge_amount) {
+    const baseAmount = new Prisma.Decimal(rawBaseAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+
+    if (baseAmount.lt(limits.min_recharge_amount)) {
       throw new BadRequestError(`Minimum recharge amount is ₹${limits.min_recharge_amount}`, 'AMOUNT_BELOW_MINIMUM');
     }
-    if (amount > limits.max_recharge_amount) {
+    if (baseAmount.gt(limits.max_recharge_amount)) {
       throw new BadRequestError(`Maximum recharge amount is ₹${limits.max_recharge_amount}`, 'AMOUNT_EXCEEDS_MAXIMUM');
     }
 
-    const orderId = `ORDER_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    const paymentGateway = dto.paymentGateway || 'RAZORPAY';
-    let gatewayOrderId = `gw_${orderId}`;
+    const gstAmount = baseAmount
+      .mul(gstPercentage)
+      .div(100)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const totalPayable = baseAmount.add(gstAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const totalPayablePaise = totalPayable
+      .mul(100)
+      .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+      .toNumber();
 
-    if (paymentGateway === 'RAZORPAY' && isRazorpayConfigured()) {
-      const razorpay = getRazorpayClient();
-      const rzpOrder = await razorpay.orders.create({
-        amount: Math.round(amount * 100), // Razorpay expects integer paise
-        currency: dto.currency || 'INR',
-        receipt: orderId,
-        notes: {
-          purpose: 'Wallet Recharge',
-          userId: String(userId),
-          planId: planId || ''
-        }
-      });
-      gatewayOrderId = rzpOrder.id;
+    const orderId = `ORDER_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const razorpay = getRazorpayClient();
+    const rzpOrder = await razorpay.orders.create({
+      amount: totalPayablePaise, // Razorpay expects integer paise including 18% GST on top
+      currency: dto.currency || 'INR',
+      receipt: orderId,
+      notes: {
+        purpose: 'Wallet Recharge',
+        userId: String(userId),
+        planId: planId || '',
+        baseAmount: baseAmount.toFixed(2),
+        gstPercentage: gstPercentage.toFixed(2),
+        gstAmount: gstAmount.toFixed(2),
+        totalPayable: totalPayable.toFixed(2)
+      }
+    });
+
+    if (!rzpOrder?.id) {
+      throw new AppError(
+        'Failed to create payment gateway order',
+        502,
+        'GATEWAY_ORDER_CREATION_FAILED'
+      );
     }
 
-    // Store in payment_orders
+    // Store in payment_orders (amount = base wallet credit; total_payable = base + GST charged at gateway)
     const paymentOrder = await prisma.payment_orders.create({
       data: {
         order_id: orderId,
         user_id: userId,
         wallet_id: wallet.wallet_id,
         plan_id: planId,
-        amount,
+        amount: baseAmount,
+        base_amount: baseAmount,
+        gst_percentage: gstPercentage,
+        gst_amount: gstAmount,
+        total_payable: totalPayable,
         currency: dto.currency || 'INR',
-        bonus_amount: bonusAmount,
-        payment_gateway: paymentGateway,
-        gateway_order_id: gatewayOrderId,
+        bonus_amount: bonusDecimal,
+        payment_gateway: 'RAZORPAY',
+        gateway_order_id: rzpOrder.id,
         status: 'CREATED',
         notes: {
           purpose: 'Wallet Recharge',
           userId: Number(userId),
-          planId
+          planId,
+          baseAmount: baseAmount.toNumber(),
+          gstPercentage: gstPercentage.toNumber(),
+          gstAmount: gstAmount.toNumber(),
+          totalPayable: totalPayable.toNumber()
         }
       }
     });
@@ -1164,11 +1235,18 @@ export class WalletService {
     return {
       order_id: paymentOrder.order_id,
       gateway_order_id: paymentOrder.gateway_order_id,
-      ...(paymentGateway === 'RAZORPAY' && isRazorpayConfigured()
-        ? { key_id: env.RAZORPAY_KEY_ID, keyId: env.RAZORPAY_KEY_ID }
-        : {}),
-      amount: Number(paymentOrder.amount),
-      bonus_amount: Number(paymentOrder.bonus_amount),
+      key_id: env.RAZORPAY_KEY_ID,
+      keyId: env.RAZORPAY_KEY_ID,
+      amount: totalPayable.toNumber(),
+      base_amount: baseAmount.toNumber(),
+      baseAmount: baseAmount.toNumber(),
+      gst_percentage: gstPercentage.toNumber(),
+      gstPercentage: gstPercentage.toNumber(),
+      gst_amount: gstAmount.toNumber(),
+      gstAmount: gstAmount.toNumber(),
+      total_payable: totalPayable.toNumber(),
+      totalPayable: totalPayable.toNumber(),
+      bonus_amount: bonusDecimal.toNumber(),
       currency: paymentOrder.currency,
       payment_gateway: paymentOrder.payment_gateway,
       user_id: Number(userId),
@@ -1186,6 +1264,10 @@ export class WalletService {
       user_id: bigint;
       wallet_id: bigint;
       amount: any;
+      base_amount?: any;
+      gst_percentage?: any;
+      gst_amount?: any;
+      total_payable?: any;
       bonus_amount: any;
       gateway_order_id: string | null;
       notes: any;
@@ -1216,6 +1298,11 @@ export class WalletService {
       })
     ]);
 
+    const baseCredit = Number(paymentOrder.base_amount ?? paymentOrder.amount);
+    const gstPct = Number(paymentOrder.gst_percentage ?? 0);
+    const gstAmt = Number(paymentOrder.gst_amount ?? 0);
+    const totalPaid = Number(paymentOrder.total_payable ?? baseCredit + gstAmt);
+
     return {
       order_id: paymentOrder.order_id,
       gateway_order_id: paymentOrder.gateway_order_id,
@@ -1224,7 +1311,11 @@ export class WalletService {
       payment_transaction_id: payTxn
         ? Number(payTxn.payment_transaction_id)
         : (notesObj.paymentTransactionId ?? null),
-      amount: Number(paymentOrder.amount),
+      amount: baseCredit,
+      base_amount: baseCredit,
+      gst_percentage: gstPct,
+      gst_amount: gstAmt,
+      total_payable: totalPaid,
       bonus_amount: Number(paymentOrder.bonus_amount || 0),
       balance_after: Number(wallet?.balance ?? 0),
       status: 'SUCCESS',
@@ -1235,8 +1326,13 @@ export class WalletService {
 
   /**
    * 17. POST /api/v1/payments/verify: Server Verification & Atomic Credit
+   * Credits base_amount to customer REAL wallet and records gst_amount to GST_PAYABLE liability.
    */
-  async verifyTopupPayment(userId: bigint, dto: VerifyTopupDto) {
+  async verifyTopupPayment(
+    userId: bigint,
+    dto: VerifyTopupDto,
+    internalOpts?: VerifyTopupInternalOptions
+  ) {
     const rawOrderId = (
       dto.orderId ||
       dto.order_id ||
@@ -1255,6 +1351,7 @@ export class WalletService {
     ).trim();
     const signature = (dto.signature || dto.razorpay_signature || '').trim() || undefined;
     const clientIdempotencyKey = (dto.idempotencyKey || dto.idempotency_key || '').trim() || undefined;
+    const isTrustedServerCall = Boolean(internalOpts?.trustedServerVerification);
 
     if (!rawOrderId || !paymentId) {
       throw new BadRequestError('Both order ID and payment ID are required', 'MISSING_PAYMENT_IDENTIFIERS');
@@ -1275,20 +1372,44 @@ export class WalletService {
       throw new ForbiddenError('Payment order does not belong to this user', 'ORDER_ACCESS_DENIED');
     }
 
-    const orderId = paymentOrder.order_id;
-    const orderAmount = Number(paymentOrder.amount);
-    const bonusAmount = Number(paymentOrder.bonus_amount || 0);
+    if ((paymentOrder.payment_gateway || '').toUpperCase() !== 'RAZORPAY') {
+      throw new BadRequestError(
+        `Unsupported payment gateway "${paymentOrder.payment_gateway}" on order`,
+        'UNSUPPORTED_PAYMENT_GATEWAY'
+      );
+    }
 
-    if (orderAmount <= 0) {
+    const orderId = paymentOrder.order_id;
+    const baseAmountDec = new Prisma.Decimal(paymentOrder.base_amount ?? paymentOrder.amount).toDecimalPlaces(2);
+    const gstPercentageDec = new Prisma.Decimal(paymentOrder.gst_percentage ?? 0).toDecimalPlaces(2);
+    const gstAmountDec = new Prisma.Decimal(paymentOrder.gst_amount ?? 0).toDecimalPlaces(2);
+    const totalPayableDec = new Prisma.Decimal(
+      paymentOrder.total_payable ?? baseAmountDec.add(gstAmountDec)
+    ).toDecimalPlaces(2);
+    const bonusAmountDec = new Prisma.Decimal(paymentOrder.bonus_amount ?? 0).toDecimalPlaces(2);
+
+    const baseAmount = baseAmountDec.toNumber();
+    const gstAmount = gstAmountDec.toNumber();
+    const totalPayable = totalPayableDec.toNumber();
+    const bonusAmount = bonusAmountDec.toNumber();
+
+    if (baseAmountDec.lte(0)) {
       throw new BadRequestError('Order amount must be greater than zero', 'INVALID_AMOUNT');
     }
 
-    // Validate optional client-supplied amount against authoritative order amount
-    if (dto.amount !== undefined && Math.abs(Number(dto.amount) - orderAmount) > 0.01) {
-      throw new BadRequestError(
-        `Payment amount (₹${dto.amount}) does not match order amount (₹${orderAmount})`,
-        'AMOUNT_MISMATCH'
-      );
+    // Validate optional supplied amount:
+    // - Server webhook/poll MUST match totalPayable charged at Razorpay.
+    // - Client /verify (additionally protected by Razorpay HMAC signature) accepts totalPayable or baseAmount.
+    if (dto.amount !== undefined) {
+      const suppliedDec = new Prisma.Decimal(dto.amount).toDecimalPlaces(2);
+      const matchesTotal = suppliedDec.sub(totalPayableDec).abs().lte('0.01');
+      const matchesBase = !isTrustedServerCall && suppliedDec.sub(baseAmountDec).abs().lte('0.01');
+      if (!matchesTotal && !matchesBase) {
+        throw new BadRequestError(
+          `Payment amount (₹${dto.amount}) does not match payable order amount (₹${totalPayable})`,
+          'AMOUNT_MISMATCH'
+        );
+      }
     }
 
     // 2. If order is already verified, return idempotent result without double-crediting
@@ -1303,14 +1424,22 @@ export class WalletService {
       );
     }
 
-    // 2b. Cryptographically verify Razorpay Checkout HMAC-SHA256 signature when configured
-    if (
-      paymentOrder.payment_gateway === 'RAZORPAY' &&
-      isRazorpayConfigured() &&
-      !dto.skipSignatureCheck
-    ) {
-      const rzpOrderId = paymentOrder.gateway_order_id || rawOrderId;
-      if (!signature || !verifyRazorpayPaymentSignature(rzpOrderId, paymentId, signature)) {
+    // 2b. Fail-closed cryptographic verification of Razorpay Checkout HMAC-SHA256 signature
+    if (!isTrustedServerCall) {
+      if (!isRazorpayConfigured()) {
+        throw new AppError(
+          'Payment gateway is currently not configured',
+          503,
+          'PAYMENT_GATEWAY_NOT_CONFIGURED'
+        );
+      }
+      if (!paymentOrder.gateway_order_id || paymentOrder.gateway_order_id.startsWith('gw_')) {
+        throw new BadRequestError(
+          'Order lacks a valid Razorpay gateway order ID',
+          'INVALID_GATEWAY_ORDER'
+        );
+      }
+      if (!signature || !verifyRazorpayPaymentSignature(paymentOrder.gateway_order_id, paymentId, signature)) {
         throw new BadRequestError(
           'Invalid Razorpay payment signature',
           'INVALID_PAYMENT_SIGNATURE'
@@ -1355,7 +1484,7 @@ export class WalletService {
         ? (paymentOrder.notes as Record<string, any>)
         : {};
 
-    // 5. Execute order claim + real credit + bonus credit + payment_transactions + ledger atomically
+    // 5. Execute order claim + real base credit + bonus credit + payment_transactions + GST-separated ledger atomically
     const txOutcome = await prisma.$transaction(
       async (tx) => {
         const now = new Date();
@@ -1384,88 +1513,95 @@ export class WalletService {
         const realAcc = accounts.find((a) => a.account_type === 'REAL');
         const promoAcc = accounts.find((a) => a.account_type === 'PROMOTIONAL');
 
-        const balanceBefore = Number(currentWallet.balance ?? 0);
-        const balanceAfterReal = Number((balanceBefore + orderAmount).toFixed(2));
-        const finalBalance = Number((balanceAfterReal + bonusAmount).toFixed(2));
+        const balanceBeforeDec = new Prisma.Decimal(currentWallet.balance ?? 0).toDecimalPlaces(2);
+        const balanceAfterRealDec = balanceBeforeDec.add(baseAmountDec).toDecimalPlaces(2);
+        const finalBalanceDec = balanceAfterRealDec.add(bonusAmountDec).toDecimalPlaces(2);
 
-        const realAccAfter = Number((Number(realAcc?.balance ?? 0) + orderAmount).toFixed(2));
-        const promoAccAfter = Number((Number(promoAcc?.balance ?? 0) + bonusAmount).toFixed(2));
+        const realAccAfterDec = new Prisma.Decimal(realAcc?.balance ?? 0).add(baseAmountDec).toDecimalPlaces(2);
+        const promoAccAfterDec = new Prisma.Decimal(promoAcc?.balance ?? 0).add(bonusAmountDec).toDecimalPlaces(2);
+
+        const balanceBefore = balanceBeforeDec.toNumber();
+        const balanceAfterReal = balanceAfterRealDec.toNumber();
+        const finalBalance = finalBalanceDec.toNumber();
 
         const realAccountOp = realAcc
           ? tx.wallet_accounts.update({
               where: { account_id: realAcc.account_id },
-              data: { balance: realAccAfter, updated_at: now }
+              data: { balance: realAccAfterDec, updated_at: now }
             })
           : tx.wallet_accounts.create({
               data: {
                 wallet_id: wallet.wallet_id,
                 account_type: 'REAL',
-                balance: orderAmount,
+                balance: baseAmountDec,
                 currency: 'INR',
                 status: 'ACTIVE'
               }
             });
 
         const promoAccountOp =
-          bonusAmount > 0
+          bonusAmountDec.gt(0)
             ? promoAcc
               ? tx.wallet_accounts.update({
                   where: { account_id: promoAcc.account_id },
-                  data: { balance: promoAccAfter, updated_at: now }
+                  data: { balance: promoAccAfterDec, updated_at: now }
                 })
               : tx.wallet_accounts.create({
                   data: {
                     wallet_id: wallet.wallet_id,
                     account_type: 'PROMOTIONAL',
-                    balance: bonusAmount,
+                    balance: bonusAmountDec,
                     currency: 'INR',
                     status: 'ACTIVE'
                   }
                 })
             : Promise.resolve(null);
 
-        // Parallelize account updates, wallet/user balances, wallet transactions, and payment_transactions
+        // Parallelize account updates, wallet/user balances, wallet transactions (baseAmount), and payment_transactions (totalPayable)
         const [, , , , topupTxn, bonusTxn, paymentTxn] = await Promise.all([
           realAccountOp,
           promoAccountOp,
           tx.wallets.update({
             where: { wallet_id: wallet.wallet_id },
-            data: { balance: finalBalance, updated_at: now }
+            data: { balance: finalBalanceDec, updated_at: now }
           }),
           tx.users.update({
             where: { user_id: userId },
-            data: { wallet_balance: finalBalance }
+            data: { wallet_balance: finalBalanceDec }
           }),
           tx.wallet_transactions.create({
             data: {
               wallet_id: wallet.wallet_id,
               transaction_type: 'TOPUP',
-              amount: orderAmount,
+              amount: baseAmountDec,
               reference_no: paymentId,
               reference_type: 'PAYMENT_GATEWAY',
               reference_id: orderId,
               idempotency_key: clientIdempotencyKey || canonicalOrderIdempKey,
               status: 'SUCCESS',
               currency: paymentOrder.currency || 'INR',
-              balance_before: balanceBefore,
-              balance_after: balanceAfterReal,
-              remarks: `Wallet recharge via payment order ${orderId}`
+              balance_before: balanceBeforeDec,
+              balance_after: balanceAfterRealDec,
+              remarks:
+                gstAmount > 0
+                  ? `Wallet recharge ₹${baseAmount.toFixed(2)} (+₹${gstAmount.toFixed(2)} GST paid) via order ${orderId}`
+                  : `Wallet recharge via payment order ${orderId}`
             }
           }),
-          bonusAmount > 0
+          bonusAmountDec.gt(0)
             ? tx.wallet_transactions.create({
                 data: {
                   wallet_id: wallet.wallet_id,
                   transaction_type: 'CREDIT',
-                  amount: bonusAmount,
+                  amount: bonusAmountDec,
                   reference_no: `BONUS_${paymentId}`,
                   reference_type: 'PLAN_BONUS',
                   reference_id: orderId,
                   idempotency_key: `bonus:${orderId}`,
                   status: 'SUCCESS',
                   currency: paymentOrder.currency || 'INR',
-                  balance_before: balanceAfterReal,
-                  balance_after: finalBalance,
+                  balance_before: balanceAfterRealDec,
+                  balance_after: finalBalanceDec,
                   remarks: `Recharge plan bonus of ₹${bonusAmount} for order ${orderId}`
                 }
               })
@@ -1475,9 +1611,9 @@ export class WalletService {
               user_id: userId,
               gateway_order_id: orderId,
               gateway_payment_id: paymentId,
-              amount: orderAmount,
+              amount: totalPayableDec,
               payment_status: 'SUCCESS',
-              payment_method: paymentOrder.payment_gateway || 'ONLINE'
+              payment_method: paymentOrder.payment_gateway || 'RAZORPAY'
             }
           })
         ]);
@@ -1490,11 +1626,11 @@ export class WalletService {
           {
             wallet_transaction_id: topupTxn.wallet_transaction_id,
             account_type: 'REAL',
-            amount: orderAmount
+            amount: baseAmount
           }
         ];
 
-        if (bonusTxn && bonusAmount > 0) {
+        if (bonusTxn && bonusAmountDec.gt(0)) {
           allocationsData.push({
             wallet_transaction_id: bonusTxn.wallet_transaction_id,
             account_type: 'PROMOTIONAL',
@@ -1508,12 +1644,49 @@ export class WalletService {
           payment_id: paymentId,
           transaction_id: Number(topupTxn.wallet_transaction_id),
           payment_transaction_id: Number(paymentTxn.payment_transaction_id),
-          amount: orderAmount,
+          amount: baseAmount,
+          base_amount: baseAmount,
+          gst_percentage: gstPercentageDec.toNumber(),
+          gst_amount: gstAmount,
+          total_payable: totalPayable,
           bonus_amount: bonusAmount,
           balance_after: finalBalance,
           status: 'SUCCESS',
           message: 'Wallet recharge successful'
         };
+
+        const rechargeLedgerEntries: Array<{
+          accountCode: 'GATEWAY_CLEARING' | 'CUSTOMER_REAL_WALLET' | 'GST_PAYABLE';
+          entryType: 'DEBIT' | 'CREDIT';
+          amount: number;
+          currency: string;
+          narration: string;
+        }> = [
+          {
+            accountCode: 'GATEWAY_CLEARING',
+            entryType: 'DEBIT',
+            amount: totalPayable,
+            currency: paymentOrder.currency || 'INR',
+            narration: `Gateway cash inflow for recharge order (${orderId})`
+          },
+          {
+            accountCode: 'CUSTOMER_REAL_WALLET',
+            entryType: 'CREDIT',
+            amount: baseAmount,
+            currency: paymentOrder.currency || 'INR',
+            narration: `Customer real wallet liability credited (${orderId})`
+          }
+        ];
+
+        if (gstAmountDec.gt(0)) {
+          rechargeLedgerEntries.push({
+            accountCode: 'GST_PAYABLE',
+            entryType: 'CREDIT',
+            amount: gstAmount,
+            currency: paymentOrder.currency || 'INR',
+            narration: `Pass-through GST (${gstPercentageDec.toFixed(2)}%) collected on recharge (${orderId})`
+          });
+        }
 
         const postOps: Promise<any>[] = [
           tx.wallet_transaction_allocations.createMany({ data: allocationsData }),
@@ -1521,22 +1694,7 @@ export class WalletService {
             walletId: wallet.wallet_id,
             walletTransactionId: topupTxn.wallet_transaction_id,
             journalId: `JRN_CR_${topupTxn.wallet_transaction_id}_${Date.now()}`,
-            entries: [
-              {
-                accountCode: 'GATEWAY_CLEARING',
-                entryType: 'DEBIT',
-                amount: orderAmount,
-                currency: paymentOrder.currency || 'INR',
-                narration: `Source funding for real wallet recharge (${orderId})`
-              },
-              {
-                accountCode: 'CUSTOMER_REAL_WALLET',
-                entryType: 'CREDIT',
-                amount: orderAmount,
-                currency: paymentOrder.currency || 'INR',
-                narration: `Customer real wallet liability credited (${orderId})`
-              }
-            ]
+            entries: rechargeLedgerEntries
           }),
           tx.payment_orders.update({
             where: { order_id: orderId },
@@ -1547,6 +1705,10 @@ export class WalletService {
                 signature: signature || null,
                 transactionId: Number(topupTxn.wallet_transaction_id),
                 paymentTransactionId: Number(paymentTxn.payment_transaction_id),
+                baseAmount,
+                gstPercentage: gstPercentageDec.toNumber(),
+                gstAmount,
+                totalPayable,
                 verifiedAt: now.toISOString()
               },
               updated_at: now

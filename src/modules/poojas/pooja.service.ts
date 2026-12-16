@@ -1,8 +1,13 @@
 import { prisma } from '../../config/database';
-import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { AppError, BadRequestError, ConflictError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
 import { appCache } from '../../common/utils/cache';
 import { refundService } from '../refunds/services/refund.service';
 import { walletService } from '../wallet/wallet.service';
+import {
+  getRazorpayClient,
+  isRazorpayConfigured,
+  verifyRazorpayPaymentSignature
+} from '../../integrations/razorpay/razorpay.client';
 import {
   GenerateQuoteDto,
   CreateBookingDto,
@@ -1662,24 +1667,92 @@ export class PoojaService {
       );
     }
 
-    const txId = dto.transactionId ?? `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const priceObj = booking.price_snapshot as any;
     const paidAmount = Number(priceObj?.totalPrice ?? 0);
-    const paymentMethod = (dto.paymentMethod || 'WALLET').toUpperCase();
+    const paymentMethod = (dto.paymentMethod || 'WALLET').trim().toUpperCase();
 
+    if (paymentMethod !== 'WALLET' && paymentMethod !== 'RAZORPAY') {
+      throw new BadRequestError(
+        `Unsupported payment method "${paymentMethod}". Use WALLET or verified RAZORPAY payment.`,
+        'UNVERIFIED_PAYMENT_METHOD'
+      );
+    }
+
+    let txId = dto.transactionId || `FREE-${booking.booking_number}`;
+    let gatewayOrderId = booking.booking_number;
     let walletBalanceAfter: number | undefined;
-    if (paidAmount > 0 && paymentMethod === 'WALLET') {
-      const debitRes = await walletService.debit({
-        userId,
-        amount: paidAmount,
-        transactionType: 'DEBIT',
-        referenceNo: booking.booking_number,
-        referenceType: 'POOJA_BOOKING',
-        referenceId: bookingId,
-        idempotencyKey: `pooja-booking-pay-${bookingId}`,
-        remarks: `Pooja Booking ${booking.booking_number}`
-      });
-      walletBalanceAfter = debitRes.balanceAfter;
+
+    if (paidAmount > 0) {
+      if (paymentMethod === 'WALLET') {
+        const debitRes = await walletService.debit({
+          userId,
+          amount: paidAmount,
+          transactionType: 'DEBIT',
+          referenceNo: booking.booking_number,
+          referenceType: 'POOJA_BOOKING',
+          referenceId: bookingId,
+          idempotencyKey: `pooja-booking-pay-${bookingId}`,
+          remarks: `Pooja Booking ${booking.booking_number}`
+        });
+        walletBalanceAfter = debitRes.balanceAfter;
+        txId = dto.transactionId || `WALLET_TXN_${debitRes.transactionId}`;
+      } else {
+        // Direct RAZORPAY settlement: require cryptographic HMAC signature + Razorpay capture verification (G-03)
+        if (!isRazorpayConfigured()) {
+          throw new AppError(
+            'Payment gateway is currently not configured',
+            503,
+            'PAYMENT_GATEWAY_NOT_CONFIGURED'
+          );
+        }
+
+        const rzpOrderId = (dto.razorpayOrderId || '').trim();
+        const rzpPaymentId = (dto.razorpayPaymentId || '').trim();
+        const rzpSignature = (dto.razorpaySignature || '').trim();
+
+        if (!rzpOrderId || !rzpPaymentId || !rzpSignature) {
+          throw new BadRequestError(
+            'razorpayOrderId, razorpayPaymentId, and razorpaySignature are required for RAZORPAY booking settlement',
+            'UNVERIFIED_PAYMENT_METHOD'
+          );
+        }
+
+        if (!verifyRazorpayPaymentSignature(rzpOrderId, rzpPaymentId, rzpSignature)) {
+          throw new BadRequestError(
+            'Invalid Razorpay payment signature',
+            'INVALID_PAYMENT_SIGNATURE'
+          );
+        }
+
+        const existingConsumed = await prisma.payment_transactions.findFirst({
+          where: { gateway_payment_id: rzpPaymentId }
+        });
+        if (existingConsumed) {
+          throw new ConflictError(
+            'This Razorpay payment has already been used',
+            'PAYMENT_ALREADY_CONSUMED'
+          );
+        }
+
+        const rzpClient = getRazorpayClient();
+        const rzpPayment = await rzpClient.payments.fetch(rzpPaymentId);
+        const expectedPaise = Math.round(paidAmount * 100);
+
+        if (
+          !rzpPayment ||
+          rzpPayment.status !== 'captured' ||
+          rzpPayment.order_id !== rzpOrderId ||
+          Number(rzpPayment.amount) !== expectedPaise
+        ) {
+          throw new BadRequestError(
+            'Razorpay payment is not captured or amount/order does not match booking total',
+            'GATEWAY_PAYMENT_VERIFICATION_FAILED'
+          );
+        }
+
+        gatewayOrderId = rzpOrderId;
+        txId = rzpPaymentId;
+      }
     }
 
     await prisma.$transaction(async (tx) => {
@@ -1695,7 +1768,7 @@ export class PoojaService {
         await tx.payment_transactions.create({
           data: {
             user_id: userId,
-            gateway_order_id: booking.booking_number,
+            gateway_order_id: gatewayOrderId,
             gateway_payment_id: txId,
             amount: paidAmount,
             payment_status: 'SUCCESS',
@@ -1712,7 +1785,7 @@ export class PoojaService {
           actor_id: userId,
           actor_role: 'CUSTOMER',
           reason: `Payment confirmed via ${paymentMethod} (Ref: ${txId})`,
-          metadata: { transactionId: txId, paymentMethod, walletBalanceAfter }
+          metadata: { transactionId: txId, gatewayOrderId, paymentMethod, walletBalanceAfter }
         }
       });
     });

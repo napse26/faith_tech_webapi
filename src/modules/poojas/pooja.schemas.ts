@@ -69,10 +69,29 @@ export const cancelBookingSchema = z
     path: ['reason']
   });
 
-export const simulatePaymentSchema = z.object({
-  paymentMethod: z.string().default('UPI'),
-  transactionId: z.string().optional()
-});
+export const simulatePaymentSchema = z
+  .object({
+    paymentMethod: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .pipe(z.enum(['WALLET', 'RAZORPAY']))
+      .default('WALLET'),
+    transactionId: z.string().trim().max(150).optional(),
+    razorpayOrderId: z.string().trim().max(150).optional(),
+    razorpay_order_id: z.string().trim().max(150).optional(),
+    razorpayPaymentId: z.string().trim().max(150).optional(),
+    razorpay_payment_id: z.string().trim().max(150).optional(),
+    razorpaySignature: z.string().trim().max(255).optional(),
+    razorpay_signature: z.string().trim().max(255).optional()
+  })
+  .transform((d) => ({
+    paymentMethod: d.paymentMethod,
+    transactionId: d.transactionId,
+    razorpayOrderId: d.razorpayOrderId || d.razorpay_order_id,
+    razorpayPaymentId: d.razorpayPaymentId || d.razorpay_payment_id,
+    razorpaySignature: d.razorpaySignature || d.razorpay_signature
+  }));
 
 export const bookingFeedbackSchema = z.object({
   rating: z.number().int().min(1).max(5),
