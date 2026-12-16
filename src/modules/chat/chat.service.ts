@@ -13,6 +13,7 @@ import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { platformSettingsService } from '../settings/platform-settings.service';
 
 export class ChatService {
   /**
@@ -90,7 +91,10 @@ export class ChatService {
       'CHAT'
     );
     const ratePerMinute = pricingSnapshot.chargedPrice;
-    const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
+    const commissionDecimal = await platformSettingsService.resolveEffectiveCommissionPercentage(
+      astrologer.commission_percentage
+    );
+    const commissionPercent = commissionDecimal.toNumber();
 
     // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
     const wallet = await walletService.getBalance(customerUserId);

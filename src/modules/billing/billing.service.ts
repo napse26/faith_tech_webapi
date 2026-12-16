@@ -1,9 +1,11 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { walletService } from '../wallet/wallet.service';
 import { NotFoundError, BadRequestError, ConflictError } from '../../common/errors/app-error';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { platformSettingsService } from '../settings/platform-settings.service';
 
 export class ConsultationBillingService {
   /**
@@ -237,12 +239,16 @@ export class ConsultationBillingService {
     const billableSeconds = Math.max(0, rawSeconds - pausedSeconds);
     const billableMinutes = Math.max(1, Math.ceil(billableSeconds / 60));
 
-    const rate = Number(session.rate_per_minute);
-    const totalCharge = Number((billableMinutes * rate).toFixed(2));
+    const rateDec = new Prisma.Decimal(session.rate_per_minute);
+    const totalChargeDec = rateDec.mul(billableMinutes).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-    const commissionPercent = Number(session.astrologers.commission_percentage || 20);
-    const platformCommission = Number(((totalCharge * commissionPercent) / 100).toFixed(2));
-    const astrologerEarning = Number((totalCharge - platformCommission).toFixed(2));
+    const commissionDec = await platformSettingsService.resolveEffectiveCommissionPercentage(
+      session.astrologers.commission_percentage
+    );
+    const split = platformSettingsService.computeCommissionSplit(totalChargeDec, commissionDec);
+    const totalCharge = split.grossAmount.toNumber();
+    const platformCommission = split.platformCommission.toNumber();
+    const astrologerEarning = split.astrologerEarning.toNumber();
 
     // Capture from hold if hold exists
     if (session.hold_reference) {

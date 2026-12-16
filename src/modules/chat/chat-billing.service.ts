@@ -1,7 +1,9 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { walletService } from '../wallet/wallet.service';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
+import { platformSettingsService } from '../settings/platform-settings.service';
 
 export class ChatBillingService {
   /**
@@ -150,13 +152,17 @@ export class ChatBillingService {
     }
 
     const now = new Date();
-    const rate = Number(session.rate_per_minute);
+    const rateDec = new Prisma.Decimal(session.rate_per_minute);
     const billableMinutes = session.billable_minutes > 0 ? session.billable_minutes : (session.billing_started_at ? 1 : 0);
-    const grossAmount = Number((billableMinutes * rate).toFixed(2));
+    const grossDec = rateDec.mul(billableMinutes).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-    const commissionPercent = Number(session.commission_percentage ?? 20);
-    const platformCommission = Number(((grossAmount * commissionPercent) / 100).toFixed(2));
-    const astrologerEarning = Number((grossAmount - platformCommission).toFixed(2));
+    const commissionDec = await platformSettingsService.resolveEffectiveCommissionPercentage(
+      session.commission_percentage
+    );
+    const split = platformSettingsService.computeCommissionSplit(grossDec, commissionDec);
+    const grossAmount = split.grossAmount.toNumber();
+    const platformCommission = split.platformCommission.toNumber();
+    const astrologerEarning = split.astrologerEarning.toNumber();
 
     const updated = await prisma.$transaction(async (tx) => {
       // 1. Mark session COMPLETED & SETTLED
