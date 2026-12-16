@@ -16,6 +16,7 @@ import { authRoutes } from './modules/auth/auth.routes';
 import { astrologerAuthRoutes } from './modules/astrologer-auth/astrologer-auth.routes';
 import { adminAuthRoutes } from './modules/admin-auth/admin-auth.routes';
 import { adminRbacRoutes } from './modules/admin-rbac/admin-groups.routes';
+import { adminUsersRoutes } from './modules/admin-rbac/admin-users.routes';
 import { profileRoutes } from './modules/profiles/profile.routes';
 import { birthDetailsRoutes } from './modules/birth-details/birth-details.routes';
 import { userRoutes } from './modules/users/user.routes';
@@ -198,6 +199,7 @@ export function createApp(): Express {
   app.use('/api/v1/astrologer/auth', astrologerAuthRoutes);
   app.use('/api/v1/admin/auth', adminAuthRoutes);
   app.use('/api/v1/admin', adminRbacRoutes);
+  app.use('/api/v1/admin', adminUsersRoutes);
   app.use('/api/v1/customer', customerV1Router);
   app.use('/api/v1/customers', customerV1Router);
   app.use('/api/v1/customers/me', customerRoutes);
