@@ -10,7 +10,7 @@ const customer_family_schemas_1 = require("./customer-family.schemas");
 const review_schemas_1 = require("../reviews/review.schemas");
 const router = (0, express_1.Router)();
 // Apply JWT authentication
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // =========================================================================
 // FAMILY MEMBERS API
 // =========================================================================

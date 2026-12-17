@@ -14,7 +14,7 @@ const optionalPositiveAmount = zod_1.z.preprocess(emptyToUndefined, zod_1.z.coer
 const optionalGatewayEnum = zod_1.z.preprocess((val) => {
     const cleaned = emptyToUndefined(val);
     return typeof cleaned === 'string' ? cleaned.trim().toUpperCase() : cleaned;
-}, zod_1.z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).optional());
+}, zod_1.z.enum(['RAZORPAY']).optional());
 exports.topupOrderSchema = zod_1.z
     .object({
     amount: zod_1.z.preprocess(emptyToUndefined, zod_1.z.coerce
@@ -180,7 +180,8 @@ exports.adminAdjustmentSchema = zod_1.z.object({
     amount: zod_1.z.coerce.number().positive('Adjustment amount must be positive'),
     accountType: zod_1.z.enum(['REAL', 'PROMOTIONAL', 'REFUND']).default('REAL'),
     reason: zod_1.z.string().min(5, 'A clear reason for the administrative adjustment is required').max(255),
-    referenceNo: zod_1.z.string().max(100).optional()
+    referenceNo: zod_1.z.string().max(100).optional(),
+    idempotencyKey: zod_1.z.string().min(4).max(150).optional()
 });
 exports.adminBlockSchema = zod_1.z.object({
     reason: zod_1.z.string().min(3).max(255).optional()

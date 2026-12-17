@@ -2308,10 +2308,33 @@ export class WalletService {
     };
   }
 
-  async adminCredit(adminUserId: bigint, targetUserId: bigint, dto: AdminAdjustmentDto) {
+  async adminCredit(
+    adminUserId: bigint,
+    targetUserId: bigint,
+    dto: AdminAdjustmentDto & { idempotencyKey?: string }
+  ) {
     const wallet = await this.getOrCreateWallet(targetUserId);
     const targetAccountType = dto.accountType || 'REAL';
     const refNo = dto.referenceNo || `ADJ_${Date.now()}`;
+    const idemKey = dto.idempotencyKey || dto.referenceNo;
+    const balanceBefore = Number(wallet.balance ?? 0);
+
+    if (idemKey) {
+      const existingTx = await prisma.wallet_transactions.findFirst({
+        where: { wallet_id: wallet.wallet_id, idempotency_key: idemKey },
+      });
+      if (existingTx) {
+        return {
+          target_user_id: Number(targetUserId),
+          amount: Number(existingTx.amount),
+          account_type: targetAccountType,
+          balance_before: Number(existingTx.balance_before ?? balanceBefore),
+          balance_after: Number(existingTx.balance_after ?? balanceBefore),
+          idempotentReplay: true,
+          message: 'Admin credit adjustment already applied (idempotent replay)',
+        };
+      }
+    }
 
     const result = await prisma.$transaction(
       async (tx) => {
@@ -2321,6 +2344,7 @@ export class WalletService {
           transactionType: 'ADMIN_CREDIT',
           referenceNo: refNo,
           referenceType: 'ADMIN_ADJUSTMENT',
+          idempotencyKey: idemKey,
           targetAccountType,
           remarks: `Admin adjustment credit: ${dto.reason}`
         });
@@ -2349,15 +2373,39 @@ export class WalletService {
       target_user_id: Number(targetUserId),
       amount: result.amount,
       account_type: targetAccountType,
+      balance_before: balanceBefore,
       balance_after: result.balanceAfter,
       message: 'Admin credit adjustment applied successfully'
     };
   }
 
-  async adminDebit(adminUserId: bigint, targetUserId: bigint, dto: AdminAdjustmentDto) {
+  async adminDebit(
+    adminUserId: bigint,
+    targetUserId: bigint,
+    dto: AdminAdjustmentDto & { idempotencyKey?: string }
+  ) {
     const wallet = await this.getOrCreateWallet(targetUserId);
     const targetAccountType = dto.accountType || 'REAL';
     const refNo = dto.referenceNo || `ADJ_DB_${Date.now()}`;
+    const idemKey = dto.idempotencyKey || dto.referenceNo;
+    const balanceBefore = Number(wallet.balance ?? 0);
+
+    if (idemKey) {
+      const existingTx = await prisma.wallet_transactions.findFirst({
+        where: { wallet_id: wallet.wallet_id, idempotency_key: idemKey },
+      });
+      if (existingTx) {
+        return {
+          target_user_id: Number(targetUserId),
+          amount: Number(existingTx.amount),
+          account_type: targetAccountType,
+          balance_before: Number(existingTx.balance_before ?? balanceBefore),
+          balance_after: Number(existingTx.balance_after ?? balanceBefore),
+          idempotentReplay: true,
+          message: 'Admin debit adjustment already applied (idempotent replay)',
+        };
+      }
+    }
 
     const result = await prisma.$transaction(
       async (tx) => {
@@ -2367,6 +2415,7 @@ export class WalletService {
           transactionType: 'ADMIN_DEBIT',
           referenceNo: refNo,
           referenceType: 'ADMIN_ADJUSTMENT',
+          idempotencyKey: idemKey,
           targetAccountType,
           remarks: `Admin adjustment debit (${targetAccountType}): ${dto.reason}`
         });
@@ -2395,6 +2444,7 @@ export class WalletService {
       target_user_id: Number(targetUserId),
       amount: result.amount,
       account_type: targetAccountType,
+      balance_before: balanceBefore,
       balance_after: result.balanceAfter,
       message: 'Admin debit adjustment applied successfully'
     };
@@ -2611,22 +2661,38 @@ export class WalletService {
   }
 
   async adminGetReconciliationReport() {
-    const [ordersCount, ordersVolume, totalLedgerEntries] = await Promise.all([
+    const [ordersCount, ordersVolume, topupAgg, totalLedgerEntries] = await Promise.all([
       prisma.payment_orders.count({ where: { status: 'SUCCESS' } }),
       prisma.payment_orders.aggregate({
         where: { status: 'SUCCESS' },
-        _sum: { amount: true }
+        _sum: { amount: true, base_amount: true, gst_amount: true, total_payable: true },
       }),
-      prisma.wallet_ledger_entries.count()
+      prisma.wallet_transactions.aggregate({
+        where: { transaction_type: 'TOPUP', status: 'SUCCESS' },
+        _sum: { amount: true },
+      }),
+      prisma.wallet_ledger_entries.count(),
     ]);
 
+    const gatewayTotalPaise = Math.round(
+      Number(ordersVolume._sum.total_payable ?? ordersVolume._sum.amount ?? 0) * 100
+    );
+    const gatewayBaseCreditedPaise = Math.round(
+      Number(ordersVolume._sum.base_amount ?? ordersVolume._sum.amount ?? 0) * 100
+    );
+    const topupLedgerPaise = Math.round(Number(topupAgg._sum.amount ?? 0) * 100);
+    const discrepancyPaise = gatewayBaseCreditedPaise - topupLedgerPaise;
+
     return {
-      status: 'HEALTHY',
+      status: discrepancyPaise === 0 ? 'HEALTHY' : 'DISCREPANCY_DETECTED',
       verified_at: new Date().toISOString(),
       successful_gateway_orders_count: ordersCount,
-      successful_gateway_volume: Number(ordersVolume._sum.amount ?? 0),
+      successful_gateway_volume: Number((gatewayTotalPaise / 100).toFixed(2)),
+      gateway_base_credited_inr: Number((gatewayBaseCreditedPaise / 100).toFixed(2)),
+      topup_ledger_credited_inr: Number((topupLedgerPaise / 100).toFixed(2)),
+      discrepancy_amount_inr: Number((discrepancyPaise / 100).toFixed(2)),
       total_ledger_entries_recorded: totalLedgerEntries,
-      discrepancy_count: 0
+      discrepancy_count: discrepancyPaise === 0 ? 0 : 1,
     };
   }
 

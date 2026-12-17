@@ -32,16 +32,6 @@ class AdminAstrologerController {
             next(error);
         }
     }
-    async startReview(req, res, next) {
-        try {
-            const astrologerId = BigInt(req.params.astrologerId);
-            const result = await astrologer_service_1.astrologerService.adminStartReview(astrologerId, req.user.userId, req.body);
-            res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
-        }
-        catch (error) {
-            next(error);
-        }
-    }
     async requestChanges(req, res, next) {
         try {
             const astrologerId = BigInt(req.params.astrologerId);
@@ -52,10 +42,50 @@ class AdminAstrologerController {
             next(error);
         }
     }
+    async shortlistApplication(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminShortlistApplication(astrologerId, req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async evaluateApplication(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminMoveToEvaluation(astrologerId, req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async completeEvaluation(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminCompleteEvaluation(astrologerId, req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     async approveApplication(req, res, next) {
         try {
             const astrologerId = BigInt(req.params.astrologerId);
             const result = await astrologer_service_1.astrologerService.adminApproveApplication(astrologerId, req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async approveGoLive(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminApproveGoLive(astrologerId, req.user.userId, req.body);
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, result.message, req.traceId));
         }
         catch (error) {
@@ -108,6 +138,26 @@ class AdminAstrologerController {
             const astrologerId = BigInt(req.params.astrologerId);
             const result = await astrologer_service_1.astrologerService.adminGetAuditHistory(astrologerId);
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Audit history retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async getPerformance(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminGetPerformance(astrologerId);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Astrologer performance retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async updatePostApproval(req, res, next) {
+        try {
+            const astrologerId = BigInt(req.params.astrologerId);
+            const result = await astrologer_service_1.astrologerService.adminUpdatePostApproval(astrologerId, req.user.userId, req.body);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Astrologer profile updated successfully', req.traceId));
         }
         catch (error) {
             next(error);

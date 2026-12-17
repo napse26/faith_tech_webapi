@@ -11,13 +11,14 @@ const presence_events_1 = require("./presence.events");
 function registerPresenceSocketHandlers(socket) {
     const userId = socket.userId;
     const astrologerId = socket.astrologerId;
-    const roles = socket.userRoles || (socket.userRole ? [socket.userRole] : ['CUSTOMER']);
-    const isAdmin = roles.includes('ADMIN') || roles.includes('SUPER_ADMIN');
+    const adminPermissions = socket.adminPermissions || [];
+    const canMonitorPresence = adminPermissions.includes('presence.read') ||
+        adminPermissions.includes('presence.override');
     // 1. Join standard rooms
     if (userId) {
         socket.join(presence_constants_1.SOCKET_ROOMS.customer(userId));
     }
-    if (isAdmin) {
+    if (canMonitorPresence) {
         socket.join(presence_constants_1.SOCKET_ROOMS.adminPresence);
         logger_1.logger.debug({ socketId: socket.id, userId: userId?.toString() }, 'Admin socket joined admin:presence room');
     }

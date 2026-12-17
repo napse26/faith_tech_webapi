@@ -1,10 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.chatBillingService = exports.ChatBillingService = void 0;
+const client_1 = require("@prisma/client");
 const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
+const platform_settings_service_1 = require("../settings/platform-settings.service");
 class ChatBillingService {
     /**
      * Initializes billing upon astrologer acceptance.
@@ -132,12 +134,14 @@ class ChatBillingService {
             return session;
         }
         const now = new Date();
-        const rate = Number(session.rate_per_minute);
+        const rateDec = new client_1.Prisma.Decimal(session.rate_per_minute);
         const billableMinutes = session.billable_minutes > 0 ? session.billable_minutes : (session.billing_started_at ? 1 : 0);
-        const grossAmount = Number((billableMinutes * rate).toFixed(2));
-        const commissionPercent = Number(session.commission_percentage ?? 20);
-        const platformCommission = Number(((grossAmount * commissionPercent) / 100).toFixed(2));
-        const astrologerEarning = Number((grossAmount - platformCommission).toFixed(2));
+        const grossDec = rateDec.mul(billableMinutes).toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
+        const commissionDec = await platform_settings_service_1.platformSettingsService.resolveEffectiveCommissionPercentage(session.commission_percentage);
+        const split = platform_settings_service_1.platformSettingsService.computeCommissionSplit(grossDec, commissionDec);
+        const grossAmount = split.grossAmount.toNumber();
+        const platformCommission = split.platformCommission.toNumber();
+        const astrologerEarning = split.astrologerEarning.toNumber();
         const updated = await database_1.prisma.$transaction(async (tx) => {
             // 1. Mark session COMPLETED & SETTLED
             const res = await tx.chat_sessions.update({

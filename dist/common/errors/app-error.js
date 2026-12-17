@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RateLimitError = exports.ConflictError = exports.NotFoundError = exports.ForbiddenError = exports.UnauthorizedError = exports.ValidationError = exports.BadRequestError = exports.AppError = void 0;
+exports.LockedError = exports.RateLimitError = exports.ConflictError = exports.NotFoundError = exports.ForbiddenError = exports.UnauthorizedError = exports.ValidationError = exports.BadRequestError = exports.AppError = void 0;
 class AppError extends Error {
     statusCode;
     errorCode;
@@ -59,3 +59,9 @@ class RateLimitError extends AppError {
     }
 }
 exports.RateLimitError = RateLimitError;
+class LockedError extends AppError {
+    constructor(message = 'Account is temporarily locked.', errorCode = 'ACCOUNT_LOCKED', errors = []) {
+        super(message, 423, errorCode, errors);
+    }
+}
+exports.LockedError = LockedError;

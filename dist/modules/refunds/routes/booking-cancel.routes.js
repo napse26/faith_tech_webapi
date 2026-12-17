@@ -7,6 +7,6 @@ const validate_1 = require("../../../common/middleware/validate");
 const refund_controller_1 = require("../controllers/refund.controller");
 const refund_validator_1 = require("../validators/refund.validator");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 router.post('/:bookingId/cancel', (0, validate_1.validate)({ body: refund_validator_1.cancelBookingRefundSchema }), refund_controller_1.refundController.cancelBooking);
 exports.bookingCancelRoutes = router;

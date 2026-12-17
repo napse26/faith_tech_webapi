@@ -8,7 +8,7 @@ const auth_middleware_1 = require("../../common/middleware/auth.middleware");
 const validate_1 = require("../../common/middleware/validate");
 const chat_schemas_1 = require("./chat.schemas");
 const router = (0, express_1.Router)();
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateAstrologer, auth_middleware_1.requireSelectedAstrologer);
 // 1. Astrologer incoming request management
 router.get('/requests', astrologer_chat_controller_1.astrologerChatController.getPendingRequests);
 router.post('/requests/:sessionId/accept', astrologer_chat_controller_1.astrologerChatController.acceptRequest);

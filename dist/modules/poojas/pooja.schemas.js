@@ -63,10 +63,29 @@ exports.cancelBookingSchema = zod_1.z
     message: 'Cancellation reason is required',
     path: ['reason']
 });
-exports.simulatePaymentSchema = zod_1.z.object({
-    paymentMethod: zod_1.z.string().default('UPI'),
-    transactionId: zod_1.z.string().optional()
-});
+exports.simulatePaymentSchema = zod_1.z
+    .object({
+    paymentMethod: zod_1.z
+        .string()
+        .trim()
+        .toUpperCase()
+        .pipe(zod_1.z.enum(['WALLET', 'RAZORPAY']))
+        .default('WALLET'),
+    transactionId: zod_1.z.string().trim().max(150).optional(),
+    razorpayOrderId: zod_1.z.string().trim().max(150).optional(),
+    razorpay_order_id: zod_1.z.string().trim().max(150).optional(),
+    razorpayPaymentId: zod_1.z.string().trim().max(150).optional(),
+    razorpay_payment_id: zod_1.z.string().trim().max(150).optional(),
+    razorpaySignature: zod_1.z.string().trim().max(255).optional(),
+    razorpay_signature: zod_1.z.string().trim().max(255).optional()
+})
+    .transform((d) => ({
+    paymentMethod: d.paymentMethod,
+    transactionId: d.transactionId,
+    razorpayOrderId: d.razorpayOrderId || d.razorpay_order_id,
+    razorpayPaymentId: d.razorpayPaymentId || d.razorpay_payment_id,
+    razorpaySignature: d.razorpaySignature || d.razorpay_signature
+}));
 exports.bookingFeedbackSchema = zod_1.z.object({
     rating: zod_1.z.number().int().min(1).max(5),
     comment: zod_1.z.string().max(500).optional()

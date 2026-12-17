@@ -32,11 +32,43 @@ const envSchema = zod_1.z.object({
         .default('30000'),
     FRONTEND_ASTROLOGER_URL: zod_1.z.string().optional().default(''),
     FRONTEND_CUSTOMER_URL: zod_1.z.string().optional().default(''),
+    FRONTEND_ADMIN_URL: zod_1.z.string().optional().default(''),
     JWT_ISSUER: zod_1.z.string().default('dharmadarshan-api'),
     JWT_AUDIENCE: zod_1.z.string().default('dharmadarshan-mobile'),
     JWT_ACCESS_SECRET: zod_1.z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
     JWT_ACCESS_TOKEN_TTL: zod_1.z.string().default('24h'),
     REFRESH_TOKEN_TTL_DAYS: zod_1.z.string().transform(Number).default('30'),
+    ASTROLOGER_JWT_ACCESS_TOKEN_TTL: zod_1.z.string().default('15m'),
+    ASTROLOGER_REFRESH_TOKEN_TTL_DAYS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 30))
+        .default('30'),
+    ASTROLOGER_OTP_LENGTH: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 4))
+        .default('4'),
+    ASTROLOGER_OTP_EXPIRY_SECONDS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 300))
+        .default('300'),
+    ASTROLOGER_OTP_MAX_ATTEMPTS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 5))
+        .default('5'),
+    ASTROLOGER_OTP_RESEND_COOLDOWN_SECONDS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 60))
+        .default('60'),
+    ASTROLOGER_OTP_MAX_RESENDS: zod_1.z
+        .string()
+        .optional()
+        .transform((v) => (v ? Number(v) : 5))
+        .default('5'),
     OTP_LENGTH: zod_1.z.string().optional().transform((v) => (v ? Number(v) : 4)).default('4'),
     OTP_TTL_SECONDS: zod_1.z
         .string()

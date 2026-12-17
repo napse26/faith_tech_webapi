@@ -25,10 +25,16 @@ class BillingController {
             next(error);
         }
     }
+    getActor(req) {
+        return {
+            userId: req.user.userId,
+            tokenType: req.user.tokenType
+        };
+    }
     async pauseBilling(req, res, next) {
         try {
             const sessionId = req.params.id;
-            const result = await billing_service_1.consultationBillingService.pauseBilling(sessionId);
+            const result = await billing_service_1.consultationBillingService.pauseBilling(sessionId, this.getActor(req));
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Consultation billing paused', req.traceId));
         }
         catch (error) {
@@ -38,7 +44,7 @@ class BillingController {
     async resumeBilling(req, res, next) {
         try {
             const sessionId = req.params.id;
-            const result = await billing_service_1.consultationBillingService.resumeBilling(sessionId);
+            const result = await billing_service_1.consultationBillingService.resumeBilling(sessionId, this.getActor(req));
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Consultation billing resumed', req.traceId));
         }
         catch (error) {
@@ -48,7 +54,7 @@ class BillingController {
     async stopBilling(req, res, next) {
         try {
             const sessionId = req.params.id;
-            const result = await billing_service_1.consultationBillingService.stopBilling(sessionId, req.body);
+            const result = await billing_service_1.consultationBillingService.stopBilling(sessionId, this.getActor(req), req.body);
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Consultation billing stopped and settled', req.traceId));
         }
         catch (error) {
@@ -58,7 +64,7 @@ class BillingController {
     async getBillingSummary(req, res, next) {
         try {
             const sessionId = req.params.id;
-            const result = await billing_service_1.consultationBillingService.getBillingSummary(sessionId);
+            const result = await billing_service_1.consultationBillingService.getBillingSummary(sessionId, this.getActor(req));
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Consultation billing summary retrieved', req.traceId));
         }
         catch (error) {
@@ -68,7 +74,7 @@ class BillingController {
     async getBillingEntries(req, res, next) {
         try {
             const sessionId = req.params.id;
-            const result = await billing_service_1.consultationBillingService.getBillingEntries(sessionId);
+            const result = await billing_service_1.consultationBillingService.getBillingEntries(sessionId, this.getActor(req));
             res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Consultation billing entries retrieved', req.traceId));
         }
         catch (error) {

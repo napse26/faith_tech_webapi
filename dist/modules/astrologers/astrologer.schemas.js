@@ -1,22 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateAstrologerServiceSchema = exports.createAstrologerServiceSchema = exports.adminVerifyDocumentSchema = exports.adminSuspendAstrologerSchema = exports.adminRejectApplicationSchema = exports.adminApproveApplicationSchema = exports.adminRequestChangesSchema = exports.adminReviewApplicationSchema = exports.uploadGalleryImageSchema = exports.updatePhotoSchema = exports.toggleOnlineStatusSchema = exports.addDateExceptionSchema = exports.setWeeklyAvailabilitySchema = exports.weeklySlotItemSchema = exports.updatePayoutDetailsSchema = exports.uploadDocumentSchema = exports.updateQualificationSchema = exports.addQualificationSchema = exports.updateAstrologerPricingSchema = exports.updateExpertiseSchema = exports.updateAstrologerProfileSchema = exports.applyAstrologerSchema = void 0;
+exports.adminUpdatePostApprovalSchema = exports.updateAstrologerServiceSchema = exports.createAstrologerServiceSchema = exports.adminVerifyDocumentSchema = exports.adminSuspendAstrologerSchema = exports.adminRejectApplicationSchema = exports.adminApproveApplicationSchema = exports.adminEvaluateApplicationSchema = exports.adminShortlistApplicationSchema = exports.adminRequestChangesSchema = exports.adminApproveGoLiveSchema = exports.uploadGalleryImageSchema = exports.updatePhotoSchema = exports.toggleOnlineStatusSchema = exports.addDateExceptionSchema = exports.setWeeklyAvailabilitySchema = exports.weeklySlotItemSchema = exports.updatePayoutDetailsSchema = exports.uploadDocumentSchema = exports.updateQualificationSchema = exports.addQualificationSchema = exports.updateAstrologerPricingSchema = exports.updateExpertiseSchema = exports.updateAstrologerProfileSchema = void 0;
 const zod_1 = require("zod");
-exports.applyAstrologerSchema = zod_1.z.object({
-    displayName: zod_1.z.string().min(2).max(200),
-    legalName: zod_1.z.string().max(200).optional(),
-    gender: zod_1.z.enum(['MALE', 'FEMALE', 'OTHER']).optional(),
-    experienceYears: zod_1.z.number().int().min(0).max(100).optional(),
-    qualification: zod_1.z.string().max(500).optional(),
-    aboutMe: zod_1.z.string().max(2000).optional(),
-    astrologyTradition: zod_1.z.string().max(100).optional(),
-    city: zod_1.z.string().max(100).optional(),
-    state: zod_1.z.string().max(100).optional(),
-    country: zod_1.z.string().max(100).optional(),
-    timezone: zod_1.z.string().max(50).optional(),
-    specializationIds: zod_1.z.array(zod_1.z.number().int().positive()).optional(),
-    languageIds: zod_1.z.array(zod_1.z.number().int().positive()).optional()
-});
 exports.updateAstrologerProfileSchema = zod_1.z.object({
     displayName: zod_1.z.string().min(2).max(200).optional(),
     legalName: zod_1.z.string().max(200).optional(),
@@ -108,12 +93,22 @@ exports.uploadGalleryImageSchema = zod_1.z.object({
     path: ['imageUrl']
 });
 // Admin Schemas
-exports.adminReviewApplicationSchema = zod_1.z.object({
+exports.adminApproveGoLiveSchema = zod_1.z.object({
     notes: zod_1.z.string().max(1000).optional()
 });
 exports.adminRequestChangesSchema = zod_1.z.object({
     notes: zod_1.z.string().min(5).max(1000),
+    actionRequiredTitle: zod_1.z.string().min(2).max(120).optional(),
     actionRequiredFields: zod_1.z.array(zod_1.z.string().min(1)).min(1)
+});
+exports.adminShortlistApplicationSchema = zod_1.z.object({
+    notes: zod_1.z.string().max(1000).optional(),
+    scheduledAt: zod_1.z.string().datetime().optional(),
+    meetingUrl: zod_1.z.string().url().max(500).optional(),
+    officialCallerNumbers: zod_1.z.array(zod_1.z.string().min(5).max(30)).max(5).optional()
+});
+exports.adminEvaluateApplicationSchema = zod_1.z.object({
+    notes: zod_1.z.string().max(1000).optional()
 });
 exports.adminApproveApplicationSchema = zod_1.z.object({
     notes: zod_1.z.string().max(1000).optional(),
@@ -121,7 +116,8 @@ exports.adminApproveApplicationSchema = zod_1.z.object({
 });
 exports.adminRejectApplicationSchema = zod_1.z.object({
     reason: zod_1.z.string().min(5).max(1000),
-    adminNotes: zod_1.z.string().max(1000).optional()
+    adminNotes: zod_1.z.string().max(1000).optional(),
+    reapplyEligibleAfter: zod_1.z.string().datetime().optional()
 });
 exports.adminSuspendAstrologerSchema = zod_1.z.object({
     reason: zod_1.z.string().min(5).max(1000)
@@ -136,4 +132,13 @@ exports.createAstrologerServiceSchema = zod_1.z.object({
 });
 exports.updateAstrologerServiceSchema = zod_1.z.object({
     status: zod_1.z.number().int().min(0).max(1)
+});
+exports.adminUpdatePostApprovalSchema = zod_1.z.object({
+    commissionPercentage: zod_1.z.number().min(0).max(100).nullable().optional(),
+    chatRate: zod_1.z.number().min(0).optional(),
+    callRate: zod_1.z.number().min(0).optional(),
+    videoRate: zod_1.z.number().min(0).optional(),
+    isFeatured: zod_1.z.boolean().optional(),
+    rateTierLabel: zod_1.z.string().max(60).nullable().optional(),
+    adminNotes: zod_1.z.string().max(2000).nullable().optional(),
 });

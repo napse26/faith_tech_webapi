@@ -8,6 +8,7 @@ const chat_billing_service_1 = require("./chat-billing.service");
 const socket_1 = require("../../realtime/socket");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
+const platform_settings_service_1 = require("../settings/platform-settings.service");
 class ChatService {
     /**
      * Helper: Resolves astrologer profile by user_id
@@ -30,7 +31,7 @@ class ChatService {
         const astrologer = await database_1.prisma.astrologers.findFirst({
             where: {
                 astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             },
             include: {
                 astrologer_presence: true,
@@ -70,7 +71,8 @@ class ChatService {
         // 3. Authoritatively resolve approved active pricing & lock immutable snapshot (NEVER trust frontend price)
         const pricingSnapshot = await pricing_service_1.astrologerPricingService.resolveActiveRateForConsultation(astrologerId, 'CHAT');
         const ratePerMinute = pricingSnapshot.chargedPrice;
-        const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
+        const commissionDecimal = await platform_settings_service_1.platformSettingsService.resolveEffectiveCommissionPercentage(astrologer.commission_percentage);
+        const commissionPercent = commissionDecimal.toNumber();
         // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
         const wallet = await wallet_service_1.walletService.getBalance(customerUserId);
         if (wallet.available_balance < ratePerMinute) {

@@ -153,3 +153,13 @@ export const createAstrologerServiceSchema = z.object({
 export const updateAstrologerServiceSchema = z.object({
   status: z.number().int().min(0).max(1)
 });
+
+export const adminUpdatePostApprovalSchema = z.object({
+  commissionPercentage: z.number().min(0).max(100).nullable().optional(),
+  chatRate: z.number().min(0).optional(),
+  callRate: z.number().min(0).optional(),
+  videoRate: z.number().min(0).optional(),
+  isFeatured: z.boolean().optional(),
+  rateTierLabel: z.string().max(60).nullable().optional(),
+  adminNotes: z.string().max(2000).nullable().optional(),
+});

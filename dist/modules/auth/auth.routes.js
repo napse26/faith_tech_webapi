@@ -21,16 +21,16 @@ router.post('/otp/resend', rate_limiter_1.otpInitiateLimiter, (0, validate_1.val
 router.post('/refresh-token', (0, validate_1.validate)({ body: auth_schemas_1.refreshTokenSchema }), auth_controller_1.authController.refreshToken);
 router.post('/token/refresh', (0, validate_1.validate)({ body: auth_schemas_1.refreshTokenSchema }), auth_controller_1.authController.refreshToken);
 // 7.5 Logout current device session
-router.post('/logout', auth_middleware_1.authenticate, auth_controller_1.authController.logout);
+router.post('/logout', auth_middleware_1.authenticateCustomer, auth_controller_1.authController.logout);
 // 7.6 Logout all devices
-router.post('/logout-all', auth_middleware_1.authenticate, auth_controller_1.authController.logoutAll);
+router.post('/logout-all', auth_middleware_1.authenticateCustomer, auth_controller_1.authController.logoutAll);
 // 7.7 Current User Profile
-router.get('/me', auth_middleware_1.authenticate, auth_controller_1.authController.getMe);
+router.get('/me', auth_middleware_1.authenticateCustomer, auth_controller_1.authController.getMe);
 // 7.8 Active Sessions
-router.get('/sessions', auth_middleware_1.authenticate, auth_controller_1.authController.getSessions);
+router.get('/sessions', auth_middleware_1.authenticateCustomer, auth_controller_1.authController.getSessions);
 // 7.9 Revoke Selected Session
-router.delete('/sessions/:sessionId', auth_middleware_1.authenticate, auth_controller_1.authController.revokeSession);
+router.delete('/sessions/:sessionId', auth_middleware_1.authenticateCustomer, auth_controller_1.authController.revokeSession);
 // 7.10 Mobile Number Change
-router.post('/change-mobile/send-otp', auth_middleware_1.authenticate, rate_limiter_1.otpInitiateLimiter, (0, validate_1.validate)({ body: auth_schemas_1.changeMobileSendOtpSchema }), auth_controller_1.authController.changeMobileSendOtp);
-router.post('/change-mobile/verify-otp', auth_middleware_1.authenticate, rate_limiter_1.otpVerifyLimiter, (0, validate_1.validate)({ body: auth_schemas_1.changeMobileVerifyOtpSchema }), auth_controller_1.authController.changeMobileVerifyOtp);
+router.post('/change-mobile/send-otp', auth_middleware_1.authenticateCustomer, rate_limiter_1.otpInitiateLimiter, (0, validate_1.validate)({ body: auth_schemas_1.changeMobileSendOtpSchema }), auth_controller_1.authController.changeMobileSendOtp);
+router.post('/change-mobile/verify-otp', auth_middleware_1.authenticateCustomer, rate_limiter_1.otpVerifyLimiter, (0, validate_1.validate)({ body: auth_schemas_1.changeMobileVerifyOtpSchema }), auth_controller_1.authController.changeMobileVerifyOtp);
 exports.authRoutes = router;

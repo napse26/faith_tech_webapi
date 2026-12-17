@@ -6,6 +6,7 @@ const app_error_1 = require("../../common/errors/app-error");
 const cache_1 = require("../../common/utils/cache");
 const refund_service_1 = require("../refunds/services/refund.service");
 const wallet_service_1 = require("../wallet/wallet.service");
+const razorpay_client_1 = require("../../integrations/razorpay/razorpay.client");
 class PoojaService {
     // =========================================================================
     // 1. PUBLIC POOJA CATALOG
@@ -1419,10 +1420,40 @@ class PoojaService {
         const scheduledTimeStr = booking.scheduled_time
             ? booking.scheduled_time
             : (booking.pooja_slots ? `${booking.pooja_slots.start_time.slice(0, 5)} - ${booking.pooja_slots.end_time.slice(0, 5)}` : null);
+        const linkedRefunds = isAdmin
+            ? await database_1.prisma.booking_refund_requests.findMany({
+                where: { booking_id: bookingId, booking_type: 'POOJA_BOOKING' },
+                orderBy: { created_at: 'desc' },
+                select: {
+                    id: true,
+                    refund_method: true,
+                    requested_amount: true,
+                    eligible_refund_amount: true,
+                    status: true,
+                    refund_reason: true,
+                    created_at: true,
+                },
+            })
+            : [];
+        const paymentStatus = booking.status === 'PENDING_PAYMENT'
+            ? 'PENDING'
+            : booking.status === 'PAYMENT_FAILED'
+                ? 'FAILED'
+                : 'PAID';
         return {
             confirmationMessage: 'Har Har Mahadev! Your Sankalp has been confirmed successfully.',
             bookingId: booking.booking_id,
             bookingNumber: booking.booking_number,
+            paymentStatus,
+            linkedRefunds: linkedRefunds.map((r) => ({
+                refundId: r.id,
+                method: r.refund_method,
+                requestedAmount: Number(r.requested_amount),
+                eligibleRefundAmount: Number(r.eligible_refund_amount),
+                status: r.status,
+                reason: r.refund_reason,
+                createdAt: r.created_at,
+            })),
             poojaTitle: booking.poojas.title,
             poojaLocation: booking.poojas.temple_location || booking.poojas.temple_name || 'Sacred Temple Kshetra',
             isScheduled: booking.is_scheduled ?? true,
@@ -1504,23 +1535,62 @@ class PoojaService {
         if (booking.status !== 'PENDING_PAYMENT') {
             throw new app_error_1.BadRequestError(`Cannot process payment for booking in status ${booking.status}`, 'INVALID_BOOKING_STATUS');
         }
-        const txId = dto.transactionId ?? `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
         const priceObj = booking.price_snapshot;
         const paidAmount = Number(priceObj?.totalPrice ?? 0);
-        const paymentMethod = (dto.paymentMethod || 'WALLET').toUpperCase();
+        const paymentMethod = (dto.paymentMethod || 'WALLET').trim().toUpperCase();
+        if (paymentMethod !== 'WALLET' && paymentMethod !== 'RAZORPAY') {
+            throw new app_error_1.BadRequestError(`Unsupported payment method "${paymentMethod}". Use WALLET or verified RAZORPAY payment.`, 'UNVERIFIED_PAYMENT_METHOD');
+        }
+        let txId = dto.transactionId || `FREE-${booking.booking_number}`;
+        let gatewayOrderId = booking.booking_number;
         let walletBalanceAfter;
-        if (paidAmount > 0 && paymentMethod === 'WALLET') {
-            const debitRes = await wallet_service_1.walletService.debit({
-                userId,
-                amount: paidAmount,
-                transactionType: 'DEBIT',
-                referenceNo: booking.booking_number,
-                referenceType: 'POOJA_BOOKING',
-                referenceId: bookingId,
-                idempotencyKey: `pooja-booking-pay-${bookingId}`,
-                remarks: `Pooja Booking ${booking.booking_number}`
-            });
-            walletBalanceAfter = debitRes.balanceAfter;
+        if (paidAmount > 0) {
+            if (paymentMethod === 'WALLET') {
+                const debitRes = await wallet_service_1.walletService.debit({
+                    userId,
+                    amount: paidAmount,
+                    transactionType: 'DEBIT',
+                    referenceNo: booking.booking_number,
+                    referenceType: 'POOJA_BOOKING',
+                    referenceId: bookingId,
+                    idempotencyKey: `pooja-booking-pay-${bookingId}`,
+                    remarks: `Pooja Booking ${booking.booking_number}`
+                });
+                walletBalanceAfter = debitRes.balanceAfter;
+                txId = dto.transactionId || `WALLET_TXN_${debitRes.transactionId}`;
+            }
+            else {
+                // Direct RAZORPAY settlement: require cryptographic HMAC signature + Razorpay capture verification (G-03)
+                if (!(0, razorpay_client_1.isRazorpayConfigured)()) {
+                    throw new app_error_1.AppError('Payment gateway is currently not configured', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+                }
+                const rzpOrderId = (dto.razorpayOrderId || '').trim();
+                const rzpPaymentId = (dto.razorpayPaymentId || '').trim();
+                const rzpSignature = (dto.razorpaySignature || '').trim();
+                if (!rzpOrderId || !rzpPaymentId || !rzpSignature) {
+                    throw new app_error_1.BadRequestError('razorpayOrderId, razorpayPaymentId, and razorpaySignature are required for RAZORPAY booking settlement', 'UNVERIFIED_PAYMENT_METHOD');
+                }
+                if (!(0, razorpay_client_1.verifyRazorpayPaymentSignature)(rzpOrderId, rzpPaymentId, rzpSignature)) {
+                    throw new app_error_1.BadRequestError('Invalid Razorpay payment signature', 'INVALID_PAYMENT_SIGNATURE');
+                }
+                const existingConsumed = await database_1.prisma.payment_transactions.findFirst({
+                    where: { gateway_payment_id: rzpPaymentId }
+                });
+                if (existingConsumed) {
+                    throw new app_error_1.ConflictError('This Razorpay payment has already been used', 'PAYMENT_ALREADY_CONSUMED');
+                }
+                const rzpClient = (0, razorpay_client_1.getRazorpayClient)();
+                const rzpPayment = await rzpClient.payments.fetch(rzpPaymentId);
+                const expectedPaise = Math.round(paidAmount * 100);
+                if (!rzpPayment ||
+                    rzpPayment.status !== 'captured' ||
+                    rzpPayment.order_id !== rzpOrderId ||
+                    Number(rzpPayment.amount) !== expectedPaise) {
+                    throw new app_error_1.BadRequestError('Razorpay payment is not captured or amount/order does not match booking total', 'GATEWAY_PAYMENT_VERIFICATION_FAILED');
+                }
+                gatewayOrderId = rzpOrderId;
+                txId = rzpPaymentId;
+            }
         }
         await database_1.prisma.$transaction(async (tx) => {
             await tx.pooja_bookings.update({
@@ -1534,7 +1604,7 @@ class PoojaService {
                 await tx.payment_transactions.create({
                     data: {
                         user_id: userId,
-                        gateway_order_id: booking.booking_number,
+                        gateway_order_id: gatewayOrderId,
                         gateway_payment_id: txId,
                         amount: paidAmount,
                         payment_status: 'SUCCESS',
@@ -1550,7 +1620,7 @@ class PoojaService {
                     actor_id: userId,
                     actor_role: 'CUSTOMER',
                     reason: `Payment confirmed via ${paymentMethod} (Ref: ${txId})`,
-                    metadata: { transactionId: txId, paymentMethod, walletBalanceAfter }
+                    metadata: { transactionId: txId, gatewayOrderId, paymentMethod, walletBalanceAfter }
                 }
             });
         });
@@ -2267,39 +2337,12 @@ class PoojaService {
         return updated;
     }
     async adminProcessRefund(bookingId, refundAmount, adminUserId, reason) {
-        const booking = await database_1.prisma.pooja_bookings.findUnique({
-            where: { booking_id: bookingId }
-        });
-        if (!booking) {
-            throw new app_error_1.NotFoundError('Booking not found', 'BOOKING_NOT_FOUND');
-        }
-        await database_1.prisma.$transaction(async (tx) => {
-            await tx.pooja_bookings.update({
-                where: { booking_id: bookingId },
-                data: {
-                    refund_amount: refundAmount,
-                    refund_status: 'REFUNDED',
-                    status: 'REFUNDED',
-                    updated_at: new Date()
-                }
-            });
-            await tx.pooja_booking_audit.create({
-                data: {
-                    booking_id: bookingId,
-                    from_status: booking.status,
-                    to_status: 'REFUNDED',
-                    actor_id: adminUserId,
-                    actor_role: 'ADMIN',
-                    reason: reason ?? `Refund of INR ${refundAmount} processed by admin`
-                }
-            });
-        });
-        return {
+        return refund_service_1.refundService.initiateAdminBookingRefund({
             bookingId,
             refundAmount,
-            refundStatus: 'REFUNDED',
-            message: 'Refund recorded and processed'
-        };
+            adminUserId,
+            reason
+        });
     }
     async adminGetBookingAudit(bookingId) {
         return database_1.prisma.pooja_booking_audit.findMany({

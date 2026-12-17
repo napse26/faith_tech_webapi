@@ -1574,10 +1574,43 @@ export class PoojaService {
       ? booking.scheduled_time
       : (booking.pooja_slots ? `${booking.pooja_slots.start_time.slice(0, 5)} - ${booking.pooja_slots.end_time.slice(0, 5)}` : null);
 
+    const linkedRefunds = isAdmin
+      ? await prisma.booking_refund_requests.findMany({
+          where: { booking_id: bookingId, booking_type: 'POOJA_BOOKING' },
+          orderBy: { created_at: 'desc' },
+          select: {
+            id: true,
+            refund_method: true,
+            requested_amount: true,
+            eligible_refund_amount: true,
+            status: true,
+            refund_reason: true,
+            created_at: true,
+          },
+        })
+      : [];
+
+    const paymentStatus =
+      booking.status === 'PENDING_PAYMENT'
+        ? 'PENDING'
+        : booking.status === 'PAYMENT_FAILED'
+          ? 'FAILED'
+          : 'PAID';
+
     return {
       confirmationMessage: 'Har Har Mahadev! Your Sankalp has been confirmed successfully.',
       bookingId: booking.booking_id,
       bookingNumber: booking.booking_number,
+      paymentStatus,
+      linkedRefunds: linkedRefunds.map((r) => ({
+        refundId: r.id,
+        method: r.refund_method,
+        requestedAmount: Number(r.requested_amount),
+        eligibleRefundAmount: Number(r.eligible_refund_amount),
+        status: r.status,
+        reason: r.refund_reason,
+        createdAt: r.created_at,
+      })),
       poojaTitle: booking.poojas.title,
       poojaLocation: booking.poojas.temple_location || booking.poojas.temple_name || 'Sacred Temple Kshetra',
       isScheduled: booking.is_scheduled ?? true,

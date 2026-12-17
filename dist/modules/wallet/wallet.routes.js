@@ -11,7 +11,7 @@ const router = (0, express_1.Router)();
 router.get('/limits', wallet_controller_1.walletController.getLimits);
 router.get('/recharge-plans', wallet_controller_1.walletController.getRechargePlans);
 // Authenticated customer routes
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 // 1. Balances & Overview
 router.get('/', wallet_controller_1.walletController.getOverview);
 router.get('/balance', wallet_controller_1.walletController.getBalance);

@@ -24,7 +24,7 @@ class PresenceService {
         if (userStatus === 'BLOCKED' || userStatus === 'SUSPENDED' || userActive === false) {
             throw new app_error_1.ForbiddenError('Astrologer user account is not active', 'ACCOUNT_INACTIVE');
         }
-        if (astro.onboarding_status !== 'APPROVED') {
+        if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
             throw new app_error_1.ForbiddenError('Only approved astrologers can manage live presence', 'ASTROLOGER_NOT_APPROVED');
         }
         return astro;
@@ -438,7 +438,7 @@ class PresenceService {
         const astro = await database_1.prisma.astrologers.findFirst({
             where: {
                 astrologer_id: astrologerId,
-                onboarding_status: 'APPROVED'
+                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             },
             select: {
                 astrologer_id: true,
@@ -719,7 +719,7 @@ class PresenceService {
             where: { astrologer_id: astrologerId },
             include: { astrologer_presence: true }
         });
-        if (!astro || astro.onboarding_status !== 'APPROVED') {
+        if (!astro || (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED')) {
             throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
         }
         // 1. Authoritative check: no active chat or billing session already exists

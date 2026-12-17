@@ -32,7 +32,7 @@ class PaymentController {
     async getOrder(req, res, next) {
         try {
             const orderId = req.params.id.trim();
-            const order = await database_1.prisma.payment_orders.findFirst({
+            let order = await database_1.prisma.payment_orders.findFirst({
                 where: {
                     OR: [{ order_id: orderId }, { gateway_order_id: orderId }]
                 }
@@ -43,13 +43,52 @@ class PaymentController {
             if (!isAdminRequest(req) && order.user_id !== req.user.userId) {
                 throw new app_error_1.ForbiddenError('Payment order does not belong to this user', 'ORDER_ACCESS_DENIED');
             }
+            // Pull fallback from Razorpay API if order is still PENDING (handles delayed/missed webhooks on app crash)
+            if (order.status === 'PENDING' &&
+                order.gateway_order_id?.startsWith('order_') &&
+                (0, razorpay_client_1.isRazorpayConfigured)()) {
+                try {
+                    const razorpay = (0, razorpay_client_1.getRazorpayClient)();
+                    const paymentsPage = await razorpay.orders.fetchPayments(order.gateway_order_id);
+                    const items = Array.isArray(paymentsPage?.items) ? paymentsPage.items : [];
+                    const captured = items.find((p) => p.status === 'captured' && p.id);
+                    if (captured) {
+                        const amountRupees = typeof captured.amount === 'number' && captured.amount > 0
+                            ? captured.amount / 100
+                            : undefined;
+                        await wallet_service_1.walletService.verifyTopupPayment(order.user_id, {
+                            orderId: order.order_id,
+                            paymentId: String(captured.id),
+                            amount: amountRupees,
+                            idempotencyKey: `poll:${captured.id}`
+                        }, { trustedServerVerification: true });
+                        const refreshed = await database_1.prisma.payment_orders.findUnique({
+                            where: { order_id: order.order_id }
+                        });
+                        if (refreshed) {
+                            order = refreshed;
+                        }
+                    }
+                }
+                catch (pullErr) {
+                    logger_1.logger.warn({ orderId: order.order_id, pullErr }, 'Razorpay order pull fallback skipped');
+                }
+            }
             const notesObj = order.notes && typeof order.notes === 'object' && !Array.isArray(order.notes)
                 ? order.notes
                 : {};
+            const baseAmount = Number(order.base_amount ?? order.amount);
+            const gstPercentage = Number(order.gst_percentage ?? 0);
+            const gstAmount = Number(order.gst_amount ?? 0);
+            const totalPayable = Number(order.total_payable ?? baseAmount + gstAmount);
             res.status(200).json((0, api_response_1.createSuccessResponse)({
                 order_id: order.order_id,
                 user_id: Number(order.user_id),
-                amount: Number(order.amount),
+                amount: totalPayable,
+                base_amount: baseAmount,
+                gst_percentage: gstPercentage,
+                gst_amount: gstAmount,
+                total_payable: totalPayable,
                 currency: order.currency,
                 bonus_amount: Number(order.bonus_amount),
                 payment_gateway: order.payment_gateway,
@@ -139,16 +178,25 @@ class PaymentController {
      */
     async handleWebhook(req, res, next) {
         try {
-            const provider = req.params.provider;
-            // Verify Razorpay webhook HMAC-SHA256 signature when RAZORPAY_WEBHOOK_SECRET is configured
-            if (provider.toLowerCase() === 'razorpay' && env_1.env.RAZORPAY_WEBHOOK_SECRET) {
-                const signatureHeader = String(req.headers['x-razorpay-signature'] || '');
-                const rawBody = req.rawBody || JSON.stringify(req.body || {});
-                if (!(0, razorpay_client_1.verifyRazorpayWebhookSignature)(rawBody, signatureHeader)) {
-                    logger_1.logger.warn({ provider }, 'Rejected Razorpay webhook due to invalid signature');
-                    res.status(400).json((0, api_response_1.createErrorResponse)('Invalid webhook signature', [{ code: 'INVALID_WEBHOOK_SIGNATURE', message: 'Razorpay webhook signature mismatch' }], req.traceId));
-                    return;
-                }
+            const provider = String(req.params.provider || '').trim();
+            // Fail-closed: only Razorpay webhooks are supported (G-02)
+            if (provider.toLowerCase() !== 'razorpay') {
+                logger_1.logger.warn({ provider, ip: req.ip }, 'Rejected webhook from unsupported payment provider');
+                res.status(400).json((0, api_response_1.createErrorResponse)(`Unsupported webhook provider "${provider}"`, [{ code: 'UNSUPPORTED_WEBHOOK_PROVIDER', message: 'Only razorpay webhooks are supported' }], req.traceId, 'UNSUPPORTED_WEBHOOK_PROVIDER'));
+                return;
+            }
+            // Fail-closed: webhook secret MUST be configured; never skip HMAC verification (G-02)
+            if (!env_1.env.RAZORPAY_WEBHOOK_SECRET) {
+                logger_1.logger.error({ provider, ip: req.ip }, 'Rejected Razorpay webhook because RAZORPAY_WEBHOOK_SECRET is not configured');
+                res.status(503).json((0, api_response_1.createErrorResponse)('Webhook signature verification is not configured', [{ code: 'WEBHOOK_SECRET_NOT_CONFIGURED', message: 'RAZORPAY_WEBHOOK_SECRET is required' }], req.traceId, 'WEBHOOK_SECRET_NOT_CONFIGURED'));
+                return;
+            }
+            const signatureHeader = String(req.headers['x-razorpay-signature'] || '').trim();
+            const rawBody = req.rawBody || JSON.stringify(req.body || {});
+            if (!signatureHeader || !(0, razorpay_client_1.verifyRazorpayWebhookSignature)(rawBody, signatureHeader)) {
+                logger_1.logger.warn({ provider, ip: req.ip }, 'Rejected Razorpay webhook due to missing or invalid HMAC signature');
+                res.status(401).json((0, api_response_1.createErrorResponse)('Invalid webhook signature', [{ code: 'INVALID_WEBHOOK_SIGNATURE', message: 'Razorpay webhook signature missing or invalid' }], req.traceId, 'INVALID_WEBHOOK_SIGNATURE'));
+                return;
             }
             const eventId = req.headers['x-razorpay-event-id'] ||
                 req.body?.event_id ||
@@ -195,21 +243,54 @@ class PaymentController {
                     return;
                 }
             }
-            // Extract payment details if capture event
-            const payloadData = req.body?.payload?.payment?.entity || req.body?.data || req.body;
+            // Extract payment details for capture / order.paid / failure events
+            const normalizedEvent = String(eventType).toLowerCase();
+            const payloadData = req.body?.payload?.payment?.entity ||
+                req.body?.payload?.order?.entity ||
+                req.body?.data ||
+                req.body;
             const orderId = payloadData?.order_id ||
                 payloadData?.gateway_order_id ||
+                (normalizedEvent === 'order.paid' ? payloadData?.id : undefined) ||
                 payloadData?.notes?.orderId ||
                 req.body?.order_id ||
                 req.body?.orderId;
-            const paymentId = payloadData?.id ||
+            const paymentId = req.body?.payload?.payment?.entity?.id ||
                 payloadData?.payment_id ||
                 payloadData?.gateway_payment_id ||
+                (normalizedEvent !== 'order.paid' ? payloadData?.id : undefined) ||
                 req.body?.payment_id ||
                 req.body?.paymentId;
             const amountPaise = payloadData?.amount || 0;
             const amountRupees = amountPaise > 0 ? amountPaise / 100 : Number(req.body?.amount || 0);
-            if (orderId && paymentId) {
+            if (normalizedEvent === 'payment.failed' && orderId) {
+                const order = await database_1.prisma.payment_orders.findFirst({
+                    where: {
+                        OR: [{ order_id: String(orderId) }, { gateway_order_id: String(orderId) }]
+                    }
+                });
+                if (order && order.status === 'PENDING') {
+                    const existingNotes = order.notes && typeof order.notes === 'object' && !Array.isArray(order.notes)
+                        ? order.notes
+                        : {};
+                    await database_1.prisma.payment_orders.update({
+                        where: { order_id: order.order_id },
+                        data: {
+                            status: 'FAILED',
+                            notes: {
+                                ...existingNotes,
+                                failedPaymentId: paymentId ? String(paymentId) : undefined,
+                                failureReason: payloadData?.error_description ||
+                                    payloadData?.error_reason ||
+                                    'Payment failed at gateway'
+                            }
+                        }
+                    });
+                }
+            }
+            else if ((normalizedEvent === 'payment.captured' || normalizedEvent === 'order.paid') &&
+                orderId &&
+                paymentId) {
                 const order = await database_1.prisma.payment_orders.findFirst({
                     where: {
                         OR: [{ order_id: String(orderId) }, { gateway_order_id: String(orderId) }]
@@ -220,9 +301,8 @@ class PaymentController {
                         orderId: order.order_id,
                         paymentId: String(paymentId),
                         amount: amountRupees > 0 ? amountRupees : undefined,
-                        idempotencyKey: `wh:${eventId}`,
-                        skipSignatureCheck: true
-                    });
+                        idempotencyKey: `wh:${eventId}`
+                    }, { trustedServerVerification: true });
                 }
             }
             res.status(200).json((0, api_response_1.createSuccessResponse)({ received: true, status: 'PROCESSED' }, 'Webhook processed successfully', req.traceId));

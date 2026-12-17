@@ -1937,6 +1937,156 @@ export class AstrologerService {
 
     return history;
   }
+
+  /**
+   * Read-only performance aggregation for an astrologer across chat sessions & approved reviews.
+   */
+  async adminGetPerformance(astrologerId: bigint) {
+    const astrologer = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      select: {
+        astrologer_id: true,
+        avg_rating: true,
+        total_reviews: true,
+        total_call_minutes: true,
+        total_video_minutes: true,
+      },
+    });
+    if (!astrologer) {
+      const err = new Error('Astrologer not found') as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const [totalRequested, acceptedCount, completedAgg, reviewAgg] = await Promise.all([
+      prisma.chat_sessions.count({ where: { astrologer_id: astrologerId } }),
+      prisma.chat_sessions.count({
+        where: { astrologer_id: astrologerId, accepted_at: { not: null } },
+      }),
+      prisma.chat_sessions.aggregate({
+        where: {
+          astrologer_id: astrologerId,
+          status: { in: ['COMPLETED', 'ENDED'] },
+        },
+        _count: { chat_session_id: true },
+        _sum: {
+          billable_minutes: true,
+          gross_amount: true,
+          platform_commission: true,
+          astrologer_earning: true,
+        },
+      }),
+      prisma.common_reviews.aggregate({
+        where: { astrologer_id: astrologerId, review_status: 'APPROVED' },
+        _count: { review_id: true },
+        _avg: { rating: true },
+      }),
+    ]);
+
+    const totalConsultations = completedAgg._count.chat_session_id ?? 0;
+    const chatMinutes = Number(completedAgg._sum.billable_minutes ?? 0);
+    const totalMinutes =
+      chatMinutes +
+      Number(astrologer.total_call_minutes ?? 0) +
+      Number(astrologer.total_video_minutes ?? 0);
+
+    return {
+      totalConsultations,
+      totalMinutes,
+      grossBillingInr: Number(completedAgg._sum.gross_amount ?? 0).toFixed(2),
+      platformCommissionInr: Number(completedAgg._sum.platform_commission ?? 0).toFixed(2),
+      netEarningsInr: Number(completedAgg._sum.astrologer_earning ?? 0).toFixed(2),
+      acceptanceRatePct:
+        totalRequested > 0 ? Math.round((acceptedCount / totalRequested) * 100) : 0,
+      avgRating: Number(reviewAgg._avg.rating ?? astrologer.avg_rating ?? 0),
+      totalReviews: reviewAgg._count.review_id ?? Number(astrologer.total_reviews ?? 0),
+    };
+  }
+
+  /**
+   * Post-approval edit: per-astrologer commission & rate overrides (no admin cap), featured flag, tier, notes.
+   */
+  async adminUpdatePostApproval(
+    astrologerId: bigint,
+    adminUserId: bigint,
+    dto: {
+      commissionPercentage?: number | null;
+      chatRate?: number;
+      callRate?: number;
+      videoRate?: number;
+      isFeatured?: boolean;
+      rateTierLabel?: string | null;
+      adminNotes?: string | null;
+    }
+  ) {
+    const existing = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      select: {
+        astrologer_id: true,
+        onboarding_status: true,
+        commission_percentage: true,
+        chat_rate: true,
+        call_rate: true,
+        video_rate: true,
+        is_featured: true,
+        rate_tier_label: true,
+        admin_notes: true,
+      },
+    });
+    if (!existing) {
+      const err = new Error('Astrologer not found') as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const data: Record<string, unknown> = {
+      updated_on: new Date(),
+      reviewed_by: adminUserId,
+      reviewed_at: new Date(),
+    };
+    if (dto.commissionPercentage !== undefined) {
+      data.commission_percentage = dto.commissionPercentage;
+    }
+    if (dto.chatRate !== undefined) data.chat_rate = dto.chatRate;
+    if (dto.callRate !== undefined) data.call_rate = dto.callRate;
+    if (dto.videoRate !== undefined) data.video_rate = dto.videoRate;
+    if (dto.isFeatured !== undefined) data.is_featured = dto.isFeatured;
+    if (dto.rateTierLabel !== undefined) data.rate_tier_label = dto.rateTierLabel;
+    if (dto.adminNotes !== undefined) data.admin_notes = dto.adminNotes;
+
+    const updated = await prisma.astrologers.update({
+      where: { astrologer_id: astrologerId },
+      data,
+    });
+
+    await prisma.astrologer_status_history.create({
+      data: {
+        astrologer_id: astrologerId,
+        from_status: existing.onboarding_status,
+        to_status: existing.onboarding_status ?? 'PENDING',
+        actor_id: adminUserId,
+        actor_role: 'ADMIN',
+        reason: `Post-approval settings updated (commission=${String(updated.commission_percentage ?? 'default')}, chat=${String(updated.chat_rate ?? '-')}, call=${String(updated.call_rate ?? '-')}, video=${String(updated.video_rate ?? '-')}, featured=${String(updated.is_featured)})`,
+      },
+    });
+
+    return {
+      before: {
+        ...existing,
+        astrologer_id: String(existing.astrologer_id),
+      },
+      after: {
+        astrologer_id: String(updated.astrologer_id),
+        commission_percentage: updated.commission_percentage,
+        chat_rate: updated.chat_rate,
+        call_rate: updated.call_rate,
+        video_rate: updated.video_rate,
+        is_featured: updated.is_featured,
+        rate_tier_label: updated.rate_tier_label,
+        admin_notes: updated.admin_notes,
+      },
+    };
+  }
 }
 
 export const astrologerService = new AstrologerService();

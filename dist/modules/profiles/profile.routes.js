@@ -8,7 +8,7 @@ const validate_1 = require("../../common/middleware/validate");
 const profile_schemas_1 = require("./profile.schemas");
 const router = (0, express_1.Router)();
 // All profile endpoints require authentication
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateCustomer);
 router.get('/me', profile_controller_1.profileController.getProfile);
 router.put('/me', (0, validate_1.validate)({ body: profile_schemas_1.updateProfileSchema }), profile_controller_1.profileController.updateProfile);
 router.patch('/me', (0, validate_1.validate)({ body: profile_schemas_1.updateProfileSchema }), profile_controller_1.profileController.updateProfile);

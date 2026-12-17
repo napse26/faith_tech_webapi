@@ -32,13 +32,14 @@ class SessionService {
         return value;
     }
     /**
-     * Generates a stateless JWT access token.
+     * Generates a stateless JWT access token scoped to a specific app surface (CUSTOMER_ACCESS or ADMIN_ACCESS).
      */
-    generateAccessToken(userId, sessionId) {
+    generateAccessToken(userId, sessionId, tokenType = 'CUSTOMER_ACCESS') {
         const tokenId = (0, uuid_1.v4)();
         return jsonwebtoken_1.default.sign({
             sub: userId.toString(),
             sid: sessionId,
+            typ: tokenType,
             jti: tokenId
         }, env_1.env.JWT_ACCESS_SECRET, {
             algorithm: 'HS256',
@@ -78,8 +79,10 @@ class SessionService {
         const parsedUserId = BigInt(params.userId.toString());
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + (env_1.env.REFRESH_TOKEN_TTL_DAYS || 30));
+        const sessionType = params.tokenType === 'ADMIN_ACCESS' ? 'ADMIN' : 'CUSTOMER';
         const session = await session_repository_1.sessionRepository.createSession({
             userId: parsedUserId,
+            sessionType,
             refreshTokenHash,
             deviceId: params.deviceId,
             deviceType: params.deviceType,
@@ -88,7 +91,7 @@ class SessionService {
             userAgent: params.userAgent,
             expiresAt
         }, tx);
-        const accessToken = this.generateAccessToken(parsedUserId, session.id);
+        const accessToken = this.generateAccessToken(parsedUserId, session.id, params.tokenType || 'CUSTOMER_ACCESS');
         return {
             accessToken,
             refreshToken: rawRefreshToken,
@@ -99,7 +102,7 @@ class SessionService {
     /**
      * Rotates a refresh token: verifies hash, detects reuse, and issues a new pair atomically.
      */
-    async rotateRefreshToken(rawRefreshToken, ipAddress, userAgent) {
+    async rotateRefreshToken(rawRefreshToken, ipAddress, userAgent, tokenType = 'CUSTOMER_ACCESS', validateUser) {
         const tokenHash = (0, crypto_1.hashToken)(rawRefreshToken);
         const session = await session_repository_1.sessionRepository.findByTokenHash(tokenHash);
         if (!session) {
@@ -122,6 +125,25 @@ class SessionService {
             await session_repository_1.sessionRepository.revokeSession(session.id);
             throw new app_error_1.UnauthorizedError('Refresh token has expired', 'INVALID_REFRESH_TOKEN');
         }
+        // Prevent cross-app refresh token privilege escalation (G-15):
+        // CUSTOMER refresh tokens cannot mint ADMIN_ACCESS tokens and vice-versa.
+        const expectedSessionType = tokenType === 'ADMIN_ACCESS' ? 'ADMIN' : 'CUSTOMER';
+        const actualSessionType = (session.session_type || 'CUSTOMER').toUpperCase();
+        if (actualSessionType !== expectedSessionType) {
+            await session_repository_1.sessionRepository.revokeSession(session.id);
+            await audit_service_1.auditService.log({
+                userId: session.user_id,
+                eventType: 'auth.refresh_rejected_cross_type',
+                ipAddress,
+                deviceId: session.device_id || undefined,
+                status: 'FAILED',
+                failureReason: `Cross-surface refresh rejected (expected ${expectedSessionType}, got ${actualSessionType})`
+            });
+            throw new app_error_1.UnauthorizedError('Refresh token is not valid for this application surface', 'INVALID_REFRESH_TOKEN');
+        }
+        if (validateUser) {
+            await validateUser(session.user_id);
+        }
         // Perform atomic rotation
         return database_1.prisma.$transaction(async (tx) => {
             const current = await session_repository_1.sessionRepository.findById(session.id, tx);
@@ -133,7 +155,7 @@ class SessionService {
             const newExpiresAt = new Date();
             newExpiresAt.setDate(newExpiresAt.getDate() + (env_1.env.REFRESH_TOKEN_TTL_DAYS || 30));
             await session_repository_1.sessionRepository.updateRefreshToken(current.id, newRefreshTokenHash, newExpiresAt, tx);
-            const newAccessToken = this.generateAccessToken(current.user_id, current.id);
+            const newAccessToken = this.generateAccessToken(current.user_id, current.id, tokenType);
             await audit_service_1.auditService.log({
                 userId: current.user_id,
                 eventType: 'TOKEN_REFRESHED',

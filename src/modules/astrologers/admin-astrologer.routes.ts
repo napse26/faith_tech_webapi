@@ -17,6 +17,7 @@ import {
   adminApproveGoLiveSchema,
   adminRejectApplicationSchema,
   adminSuspendAstrologerSchema,
+  adminUpdatePostApprovalSchema,
   adminVerifyDocumentSchema
 } from './astrologer.schemas';
 
@@ -33,6 +34,13 @@ router.get('/', requirePermission('astrologers.read'), adminAstrologerController
 router.get('/:astrologerId', requirePermission('astrologers.read'), adminAstrologerController.getApplicationDetails);
 router.get('/:astrologerId/kyc', requirePermission('kyc.read'), adminKycController.getMaskedKycDetail);
 router.get('/:astrologerId/audit-history', requirePermission('astrologers.read'), adminAstrologerController.getAuditHistory);
+router.get('/:astrologerId/performance', requirePermission('astrologers.read'), adminAstrologerController.getPerformance);
+router.patch(
+  '/:astrologerId',
+  requirePermission('astrologers.edit'),
+  validate({ body: adminUpdatePostApprovalSchema }),
+  adminAstrologerController.updatePostApproval
+);
 
 // Status transitions & actions
 router.post(

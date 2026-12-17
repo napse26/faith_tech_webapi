@@ -14,7 +14,7 @@ const heartbeatLimiter = (0, rate_limiter_1.createRateLimiter)({
     maxRequests: 120,
     keyGenerator: (req) => `presence-hb:${req.user?.id || req.ip}`
 });
-router.use(auth_middleware_1.authenticate);
+router.use(auth_middleware_1.authenticateAstrologer, auth_middleware_1.requireSelectedAstrologer);
 router.post('/online', (0, validate_1.validate)({ body: presence_validator_1.goOnlineSchema }), astrologer_presence_controller_1.astrologerPresenceController.goOnline);
 router.post('/offline', (0, validate_1.validate)({ body: presence_validator_1.goOfflineSchema }), astrologer_presence_controller_1.astrologerPresenceController.goOffline);
 router.post('/heartbeat', heartbeatLimiter, (0, validate_1.validate)({ body: presence_validator_1.heartbeatSchema }), astrologer_presence_controller_1.astrologerPresenceController.heartbeat);
