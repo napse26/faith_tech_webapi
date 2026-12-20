@@ -21,10 +21,21 @@ class PresenceEventsEmitter {
         const io = (0, socket_1.getSocketIO)();
         if (!io)
             return false;
+        const isBusy = payload.status === 'BUSY' ||
+            payload.status === 'ON_CHAT' ||
+            payload.status === 'ON_CALL';
+        const isOnline = payload.status === 'ONLINE' || isBusy;
         const eventPayload = {
             ...payload,
+            astrologer_id: payload.astrologerId,
+            isOnline,
+            is_online: isOnline,
+            isBusy,
+            is_busy: isBusy,
+            availability_status: payload.status,
             timestamp: payload.timestamp || new Date().toISOString()
         };
+        io.to(presence_constants_1.SOCKET_ROOMS.publicPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_PRESENCE_UPDATED, eventPayload);
         io.to(presence_constants_1.SOCKET_ROOMS.presenceWatch(payload.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_PRESENCE_UPDATED, eventPayload);
         io.to(presence_constants_1.SOCKET_ROOMS.astrologer(payload.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_PRESENCE_UPDATED, eventPayload);
         io.to(presence_constants_1.SOCKET_ROOMS.adminPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_PRESENCE_UPDATED, eventPayload);
@@ -59,13 +70,19 @@ class PresenceEventsEmitter {
             return;
         const payload = {
             astrologerId: params.astrologerId,
+            astrologer_id: params.astrologerId,
             status: params.status,
             consultationType: params.consultationType,
+            isOnline: true,
+            is_online: true,
+            isBusy: true,
+            is_busy: true,
             isAvailable: false,
             canAcceptChat: false,
             canAcceptCall: false,
             timestamp: new Date().toISOString()
         };
+        io.to(presence_constants_1.SOCKET_ROOMS.publicPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_STARTED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.presenceWatch(params.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_STARTED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.astrologer(params.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_STARTED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.adminPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_STARTED, payload);
@@ -77,14 +94,24 @@ class PresenceEventsEmitter {
         const io = (0, socket_1.getSocketIO)();
         if (!io)
             return;
+        const isBusy = params.status === 'BUSY' ||
+            params.status === 'ON_CHAT' ||
+            params.status === 'ON_CALL';
+        const isOnline = params.status === 'ONLINE' || isBusy;
         const payload = {
             astrologerId: params.astrologerId,
+            astrologer_id: params.astrologerId,
             status: params.status,
+            isOnline,
+            is_online: isOnline,
+            isBusy,
+            is_busy: isBusy,
             isAvailable: params.isAvailable,
             canAcceptChat: params.canAcceptChat,
             canAcceptCall: params.canAcceptCall,
             timestamp: new Date().toISOString()
         };
+        io.to(presence_constants_1.SOCKET_ROOMS.publicPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_ENDED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.presenceWatch(params.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_ENDED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.astrologer(params.astrologerId)).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_ENDED, payload);
         io.to(presence_constants_1.SOCKET_ROOMS.adminPresence).emit(presence_constants_1.PRESENCE_SOCKET_EVENTS.SERVER_CONSULTATION_ENDED, payload);

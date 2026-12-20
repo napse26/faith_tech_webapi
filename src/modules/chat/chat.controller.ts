@@ -66,14 +66,62 @@ export class ChatController {
     }
   }
 
+  async getActiveSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await chatService.getActiveSession(req.user!.userId, 'CUSTOMER');
+      res.status(200).json(
+        createSuccessResponse(result, result ? 'Active chat session retrieved successfully' : 'No active chat session', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async markMessagesRead(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const result = await chatService.markMessagesRead(req.user!.userId, sessionId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat messages marked as read', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async reconnectSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const result = await chatService.reconnectSession(req.user!.userId, sessionId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat session recovery state retrieved successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getSessionSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const result = await chatService.getSessionSummary(req.user!.userId, sessionId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat session billing summary retrieved successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async getMessages(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.sessionId as string;
       const page = req.query.page ? parseInt(req.query.page as string, 10) : 1;
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
       const before = req.query.before as string | undefined;
+      const after = req.query.after as string | undefined;
 
-      const result = await chatService.getMessages(req.user!.userId, sessionId, { page, limit, before });
+      const result = await chatService.getMessages(req.user!.userId, sessionId, { page, limit, before, after });
       res.status(200).json(
         createSuccessResponse(result, 'Chat messages retrieved successfully', req.traceId)
       );

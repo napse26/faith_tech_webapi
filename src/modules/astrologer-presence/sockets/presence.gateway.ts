@@ -13,6 +13,10 @@ export interface PresenceAwareSocket extends Socket {
   deviceId?: string;
 }
 
+// Short reconnect grace timers per astrologer so brief transport drops never flicker Online <-> Offline
+const pendingDisconnectTimers = new Map<string, NodeJS.Timeout>();
+const DISCONNECT_GRACE_MS = 6000;
+
 /**
  * Registers all real-time presence Socket.IO rooms and event handlers on an authenticated socket.
  */
@@ -22,7 +26,9 @@ export function registerPresenceSocketHandlers(socket: PresenceAwareSocket): voi
   const roles = socket.userRoles || (socket.userRole ? [socket.userRole] : ['CUSTOMER']);
   const isAdmin = roles.includes('ADMIN') || roles.includes('SUPER_ADMIN');
 
-  // 1. Join standard rooms
+  // 1. Join standard rooms (including public presence broadcast room so customer apps auto-update live)
+  socket.join(SOCKET_ROOMS.publicPresence);
+
   if (userId) {
     socket.join(SOCKET_ROOMS.customer(userId));
   }
@@ -32,11 +38,18 @@ export function registerPresenceSocketHandlers(socket: PresenceAwareSocket): voi
     logger.debug({ socketId: socket.id, userId: userId?.toString() }, 'Admin socket joined admin:presence room');
   }
 
-  // 2. If authenticated approved astrologer connects with deviceId, register live device session
+  // 2. If authenticated approved astrologer connects with deviceId, cancel any pending disconnect grace & register live device session
   if (astrologerId && socket.astrologerApproved && userId) {
     const deviceId = socket.deviceId || `socket:${socket.id}`;
     socket.deviceId = deviceId;
     socket.join(SOCKET_ROOMS.astrologer(astrologerId));
+
+    const graceKey = `${astrologerId.toString()}:${deviceId}`;
+    const existingTimer = pendingDisconnectTimers.get(graceKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      pendingDisconnectTimers.delete(graceKey);
+    }
 
     presenceService
       .handleSocketConnected({
@@ -252,23 +265,36 @@ export function registerPresenceSocketHandlers(socket: PresenceAwareSocket): voi
   );
 
   // =========================================================================
-  // DISCONNECT HANDLER (Multi-device aware)
+  // DISCONNECT HANDLER (Multi-device aware with 6s reconnect grace window)
   // =========================================================================
   socket.on('disconnect', (reason) => {
     if (socket.astrologerId && socket.astrologerApproved) {
-      presenceService
-        .handleSocketDisconnected({
-          astrologerId: socket.astrologerId,
-          deviceId: socket.deviceId,
-          socketSessionId: socket.id,
-          reason
-        })
-        .catch((err) => {
-          logger.error(
-            { err: err?.message, astrologerId: socket.astrologerId?.toString(), socketId: socket.id },
-            'Error handling astrologer socket disconnect'
-          );
-        });
+      const astroId = socket.astrologerId;
+      const devId = socket.deviceId || `socket:${socket.id}`;
+      const sockId = socket.id;
+      const graceKey = `${astroId.toString()}:${devId}`;
+
+      const prevTimer = pendingDisconnectTimers.get(graceKey);
+      if (prevTimer) clearTimeout(prevTimer);
+
+      const timer = setTimeout(() => {
+        pendingDisconnectTimers.delete(graceKey);
+        presenceService
+          .handleSocketDisconnected({
+            astrologerId: astroId,
+            deviceId: devId,
+            socketSessionId: sockId,
+            reason
+          })
+          .catch((err) => {
+            logger.error(
+              { err: err?.message, astrologerId: astroId.toString(), socketId: sockId },
+              'Error handling astrologer socket disconnect'
+            );
+          });
+      }, DISCONNECT_GRACE_MS);
+      timer.unref();
+      pendingDisconnectTimers.set(graceKey, timer);
     }
   });
 }

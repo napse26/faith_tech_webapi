@@ -19,8 +19,13 @@ router.get('/requests/:sessionId', chatController.getSessionDetails);
 router.post('/requests/:sessionId/cancel', chatController.cancelRequest);
 
 // 2. Chat sessions lifecycle
+router.get('/active', chatController.getActiveSession);
 router.get('/sessions', chatController.listCustomerSessions);
 router.get('/sessions/:sessionId', chatController.getSessionDetails);
+router.post('/sessions/:sessionId/reconnect', chatController.reconnectSession);
+router.get('/sessions/:sessionId/summary', chatController.getSessionSummary);
+router.post('/sessions/:sessionId/read', chatController.markMessagesRead);
+router.post('/sessions/:sessionId/read-cursor', chatController.markMessagesRead);
 router.post('/sessions/:sessionId/end', validate({ body: endChatSessionSchema }), chatController.endSession);
 
 // 3. Messages & attachments

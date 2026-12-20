@@ -3,9 +3,18 @@ export interface CreateChatRequestDto {
   clientRequestId?: string;
 }
 
+export interface CustomerBasicProfileSnapshot {
+  name: string;
+  dob: string | null;
+  gender: string | null;
+  placeOfBirth: string | null;
+  timeOfBirth: string | null;
+}
+
 export interface SendChatMessageDto {
-  messageType?: 'TEXT' | 'IMAGE' | 'FILE' | 'VOICE';
+  messageType?: 'TEXT' | 'IMAGE' | 'FILE' | 'VOICE' | 'PROFILE_CARD';
   text?: string;
+  messageText?: string;
   attachmentId?: string;
   clientMessageId?: string;
 }
@@ -28,4 +37,5 @@ export interface ChatMessageFilter {
   page?: number;
   limit?: number;
   before?: string;
+  after?: string;
 }

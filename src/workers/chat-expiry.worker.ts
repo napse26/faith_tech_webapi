@@ -80,14 +80,18 @@ export async function sweepExpiredChatRequests(): Promise<number> {
         // 4. Notify customer and astrologer via realtime socket
         if (io) {
           const payload = {
+            chat_session_id: session.chat_session_id,
             sessionId: session.chat_session_id,
             status: 'EXPIRED',
             reason: 'ASTROLOGER_TIMEOUT',
-            message: 'Astrologer did not respond within the time limit. No amount was charged.'
+            message: 'Astrologer did not respond within the time limit. No amount was charged.',
+            serverTimestamp: now.toISOString()
           };
 
           io.to(`user:${session.customer_user_id}`).emit('chat:request:expired', payload);
           io.to(`astrologer:${session.astrologer_id}`).emit('chat:request:expired', payload);
+          io.to(`user:${session.customer_user_id}`).emit('chat:session:state', payload);
+          io.to(`astrologer:${session.astrologer_id}`).emit('chat:session:state', payload);
         }
 
         // Recalculate presence safely so astrologer availability is accurate

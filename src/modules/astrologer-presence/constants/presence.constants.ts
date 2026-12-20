@@ -55,6 +55,7 @@ export const SOCKET_ROOMS = {
   astrologer: (astrologerId: string | bigint | number) => `astrologer:${astrologerId}`,
   customer: (customerId: string | bigint | number) => `customer:${customerId}`,
   presenceWatch: (astrologerId: string | bigint | number) => `presence:astrologer:${astrologerId}`,
+  publicPresence: 'presence:public',
   adminPresence: 'admin:presence'
 };
 

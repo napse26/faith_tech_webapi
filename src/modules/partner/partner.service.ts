@@ -1168,9 +1168,19 @@ export class PartnerService {
       },
     });
 
-    if (input.isOnline !== undefined) {
+    if (input.isOnline === true) {
       await presenceService
-        .updateAvailability(userId, { isAvailable: input.isOnline })
+        .goOnline(userId, {
+          deviceId: `partner-settings-${userId.toString()}`,
+          fallbackSessionId: `partner-settings-${userId.toString()}`,
+        })
+        .catch(() => undefined);
+    } else if (input.isOnline === false) {
+      await presenceService
+        .goOffline(userId, {
+          allDevices: true,
+          fallbackSessionId: `partner-settings-${userId.toString()}`,
+        })
         .catch(() => undefined);
     }
 

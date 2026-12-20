@@ -39,6 +39,29 @@ export class AstrologerChatController {
     }
   }
 
+  async getActiveSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await chatService.getActiveSession(req.user!.userId, 'ASTROLOGER');
+      res.status(200).json(
+        createSuccessResponse(result, result ? 'Active chat session retrieved successfully' : 'No active chat session', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async markMessagesRead(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const result = await chatService.markMessagesRead(req.user!.userId, sessionId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat messages marked as read', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async listAstrologerSessions(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const page = req.query.page ? parseInt(req.query.page as string, 10) : 1;

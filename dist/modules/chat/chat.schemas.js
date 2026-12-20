@@ -7,14 +7,14 @@ exports.createChatRequestSchema = zod_1.z.object({
     clientRequestId: zod_1.z.string().max(100).optional()
 });
 exports.sendChatMessageSchema = zod_1.z.object({
-    messageType: zod_1.z.enum(['TEXT', 'IMAGE', 'FILE', 'VOICE', 'KUNDLI_PDF']).default('TEXT'),
+    messageType: zod_1.z.enum(['TEXT', 'IMAGE', 'FILE', 'VOICE', 'KUNDLI_PDF', 'PROFILE_CARD']).default('TEXT'),
     text: zod_1.z.string().max(5000, 'Message text maximum 5000 characters').optional(),
     messageText: zod_1.z.string().max(5000, 'Message text maximum 5000 characters').optional(),
     attachmentId: zod_1.z.string().uuid().optional(),
     clientMessageId: zod_1.z.string().max(100).optional()
 }).refine(data => {
     const content = data.text || data.messageText;
-    if (data.messageType === 'TEXT') {
+    if (data.messageType === 'TEXT' || data.messageType === 'PROFILE_CARD') {
         return !!(content && content.trim().length > 0);
     }
     return !!data.attachmentId;

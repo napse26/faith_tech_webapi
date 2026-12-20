@@ -41,9 +41,15 @@ async function processActiveChatBilling() {
                     logger_1.logger.info({ sessionId: session.chat_session_id, reason: result.reason }, 'Active chat consultation terminated automatically by billing engine');
                     if (io) {
                         const payload = {
+                            chat_session_id: session.chat_session_id,
                             sessionId: session.chat_session_id,
                             status: 'COMPLETED',
+                            reason: result.reason,
                             endReason: result.reason,
+                            billable_minutes: result.billableMinutes ?? session.last_billed_minute,
+                            gross_amount: result.grossAmount ?? 0,
+                            astrologer_earning: result.astrologerEarning ?? 0,
+                            ended_at: new Date().toISOString(),
                             message: result.reason === 'INSUFFICIENT_FUNDS'
                                 ? 'Chat consultation ended due to insufficient wallet balance.'
                                 : 'Chat consultation ended due to a billing issue.'
@@ -51,6 +57,43 @@ async function processActiveChatBilling() {
                         io.to(`chat:${session.chat_session_id}`).emit('chat:session:ended', payload);
                         io.to(`user:${session.customer_user_id}`).emit('chat:session:ended', payload);
                         io.to(`astrologer:${session.astrologer_id}`).emit('chat:session:ended', payload);
+                    }
+                }
+                else if (result.active && io) {
+                    const elapsed = result.elapsedSeconds ?? 0;
+                    const billedMins = result.billedMinute ?? session.last_billed_minute;
+                    const gross = result.grossAmount ?? 0;
+                    const rate = result.ratePerMinute ?? Number(session.rate_per_minute);
+                    const startedIso = result.billingStartedAt ?? session.billing_started_at?.toISOString() ?? null;
+                    const remBal = result.remainingBalance;
+                    const timerPayload = {
+                        chat_session_id: session.chat_session_id,
+                        sessionId: session.chat_session_id,
+                        elapsed_seconds: elapsed,
+                        elapsedSeconds: elapsed,
+                        billable_minutes: billedMins,
+                        billableMinutes: billedMins,
+                        gross_amount: gross,
+                        grossAmount: gross,
+                        rate_per_minute: rate,
+                        ratePerMinute: rate,
+                        remaining_balance: remBal,
+                        remainingBalance: remBal,
+                        billing_started_at: startedIso,
+                        billingStartedAt: startedIso,
+                        serverTimestamp: new Date().toISOString()
+                    };
+                    io.to(`chat:${session.chat_session_id}`).emit('chat:session:timer', timerPayload);
+                    if (result.lowBalanceWarning) {
+                        io.to(`user:${session.customer_user_id}`).emit('chat:billing:low_balance', {
+                            chat_session_id: session.chat_session_id,
+                            sessionId: session.chat_session_id,
+                            remaining_balance: remBal ?? 0,
+                            remainingBalance: remBal ?? 0,
+                            rate_per_minute: rate,
+                            ratePerMinute: rate,
+                            message: 'Low wallet balance. Please recharge to continue your chat session.'
+                        });
                     }
                 }
             }

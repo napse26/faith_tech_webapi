@@ -7,8 +7,8 @@ const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 class ChatBillingService {
     /**
-     * Initializes billing upon astrologer acceptance.
-     * Debits minute 1 upfront and marks billing RUNNING.
+     * Initializes billing upon astrologer acceptance (ONLY when chat transitions to ACTIVE).
+     * Strictly idempotent: debits minute 1 upfront once and marks billing RUNNING.
      */
     async startBilling(sessionId) {
         const session = await database_1.prisma.chat_sessions.findUnique({
@@ -20,6 +20,13 @@ class ChatBillingService {
         const rate = Number(session.rate_per_minute);
         const minuteNumber = 1;
         const idempotencyKey = `chat:${session.chat_session_id}:minute:${minuteNumber}`;
+        // Idempotency guard: if minute 1 entry already exists, never double-debit
+        const existingEntry = await database_1.prisma.chat_billing_entries.findUnique({
+            where: { idempotency_key: idempotencyKey }
+        });
+        if (existingEntry) {
+            return;
+        }
         const referenceNo = `CHAT_M1_${session.chat_session_id.substring(0, 8).toUpperCase()}`;
         // Atomic debit for first minute
         const debitResult = await wallet_service_1.walletService.debit({
@@ -66,21 +73,51 @@ class ChatBillingService {
         if (!session || session.status !== 'ACTIVE' || !session.billing_started_at) {
             return { active: false };
         }
-        const elapsedSeconds = Math.max(0, (Date.now() - session.billing_started_at.getTime()) / 1000);
-        const requiredMinute = Math.max(1, Math.ceil(elapsedSeconds / 60));
+        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - session.billing_started_at.getTime()) / 1000));
+        const requiredMinute = Math.max(1, Math.ceil(Math.max(1, elapsedSeconds) / 60));
+        const rate = Number(session.rate_per_minute);
         if (requiredMinute <= session.last_billed_minute) {
-            return { active: true, billedMinute: session.last_billed_minute };
+            return {
+                active: true,
+                elapsedSeconds,
+                billedMinute: session.last_billed_minute,
+                grossAmount: Number(session.gross_amount),
+                ratePerMinute: rate,
+                billingStartedAt: session.billing_started_at.toISOString(),
+                debitedNow: false
+            };
         }
         const nextMinute = session.last_billed_minute + 1;
-        const rate = Number(session.rate_per_minute);
+        const idempotencyKey = `chat:${session.chat_session_id}:minute:${nextMinute}`;
+        // Idempotency guard against concurrent worker sweeps
+        const existingEntry = await database_1.prisma.chat_billing_entries.findUnique({
+            where: { idempotency_key: idempotencyKey }
+        });
+        if (existingEntry) {
+            return {
+                active: true,
+                elapsedSeconds,
+                billedMinute: session.last_billed_minute,
+                grossAmount: Number(session.gross_amount),
+                ratePerMinute: rate,
+                billingStartedAt: session.billing_started_at.toISOString(),
+                debitedNow: false
+            };
+        }
         // Check customer wallet balance first
         const walletBalance = await wallet_service_1.walletService.getBalance(session.customer_user_id);
         if (walletBalance.available_balance < rate) {
             logger_1.logger.warn({ sessionId, available_balance: walletBalance.available_balance, rate }, 'Insufficient balance for next minute, ending chat');
-            await this.settleSession(sessionId, 'INSUFFICIENT_FUNDS');
-            return { active: false, ended: true, reason: 'INSUFFICIENT_FUNDS' };
+            const settled = await this.settleSession(sessionId, 'INSUFFICIENT_FUNDS');
+            return {
+                active: false,
+                ended: true,
+                reason: 'INSUFFICIENT_FUNDS',
+                billableMinutes: settled?.billable_minutes ?? session.billable_minutes,
+                grossAmount: Number(settled?.gross_amount ?? session.gross_amount),
+                astrologerEarning: Number(settled?.astrologer_earning ?? 0)
+            };
         }
-        const idempotencyKey = `chat:${session.chat_session_id}:minute:${nextMinute}`;
         const referenceNo = `CHAT_M${nextMinute}_${session.chat_session_id.substring(0, 8).toUpperCase()}`;
         try {
             const debitResult = await wallet_service_1.walletService.debit({
@@ -112,12 +149,31 @@ class ChatBillingService {
                     updated_at: new Date()
                 }
             });
-            return { active: true, billedMinute: nextMinute, grossAmount: updatedGross };
+            const remainingAfter = Math.max(0, Number((walletBalance.available_balance - rate).toFixed(2)));
+            const lowBalanceWarning = remainingAfter < rate * 2;
+            return {
+                active: true,
+                elapsedSeconds,
+                billedMinute: nextMinute,
+                grossAmount: updatedGross,
+                ratePerMinute: rate,
+                billingStartedAt: session.billing_started_at.toISOString(),
+                remainingBalance: remainingAfter,
+                lowBalanceWarning,
+                debitedNow: true
+            };
         }
         catch (err) {
             logger_1.logger.error({ err, sessionId, nextMinute }, 'Failed to debit next minute, stopping chat');
-            await this.settleSession(sessionId, 'BILLING_FAILURE');
-            return { active: false, ended: true, reason: 'BILLING_FAILURE' };
+            const settled = await this.settleSession(sessionId, 'BILLING_FAILURE');
+            return {
+                active: false,
+                ended: true,
+                reason: 'BILLING_FAILURE',
+                billableMinutes: settled?.billable_minutes ?? session.billable_minutes,
+                grossAmount: Number(settled?.gross_amount ?? session.gross_amount),
+                astrologerEarning: Number(settled?.astrologer_earning ?? 0)
+            };
         }
     }
     /**
@@ -139,9 +195,12 @@ class ChatBillingService {
         const platformCommission = Number(((grossAmount * commissionPercent) / 100).toFixed(2));
         const astrologerEarning = Number((grossAmount - platformCommission).toFixed(2));
         const updated = await database_1.prisma.$transaction(async (tx) => {
-            // 1. Mark session COMPLETED & SETTLED
-            const res = await tx.chat_sessions.update({
-                where: { chat_session_id: sessionId },
+            // 1. Atomic conditional state guard prevents duplicate settlement on concurrent /end calls
+            const claimed = await tx.chat_sessions.updateMany({
+                where: {
+                    chat_session_id: sessionId,
+                    status: { notIn: ['COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'] }
+                },
                 data: {
                     status: 'COMPLETED',
                     billing_status: 'SETTLED',
@@ -155,7 +214,11 @@ class ChatBillingService {
                     updated_at: now
                 }
             });
-            // 2. Release astrologer availability
+            if (claimed.count === 0) {
+                return tx.chat_sessions.findUnique({ where: { chat_session_id: sessionId } });
+            }
+            const res = await tx.chat_sessions.findUnique({ where: { chat_session_id: sessionId } });
+            // 2. Release astrologer availability (executed strictly once thanks to claimed.count === 1)
             await tx.astrologers.update({
                 where: { astrologer_id: session.astrologer_id },
                 data: {

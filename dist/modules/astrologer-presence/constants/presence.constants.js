@@ -51,6 +51,7 @@ exports.SOCKET_ROOMS = {
     astrologer: (astrologerId) => `astrologer:${astrologerId}`,
     customer: (customerId) => `customer:${customerId}`,
     presenceWatch: (astrologerId) => `presence:astrologer:${astrologerId}`,
+    publicPresence: 'presence:public',
     adminPresence: 'admin:presence'
 };
 exports.PRESENCE_SOCKET_EVENTS = {

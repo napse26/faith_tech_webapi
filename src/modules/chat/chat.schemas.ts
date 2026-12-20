@@ -6,14 +6,14 @@ export const createChatRequestSchema = z.object({
 });
 
 export const sendChatMessageSchema = z.object({
-  messageType: z.enum(['TEXT', 'IMAGE', 'FILE', 'VOICE', 'KUNDLI_PDF']).default('TEXT'),
+  messageType: z.enum(['TEXT', 'IMAGE', 'FILE', 'VOICE', 'KUNDLI_PDF', 'PROFILE_CARD']).default('TEXT'),
   text: z.string().max(5000, 'Message text maximum 5000 characters').optional(),
   messageText: z.string().max(5000, 'Message text maximum 5000 characters').optional(),
   attachmentId: z.string().uuid().optional(),
   clientMessageId: z.string().max(100).optional()
 }).refine(data => {
   const content = data.text || data.messageText;
-  if (data.messageType === 'TEXT') {
+  if (data.messageType === 'TEXT' || data.messageType === 'PROFILE_CARD') {
     return !!(content && content.trim().length > 0);
   }
   return !!data.attachmentId;

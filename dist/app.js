@@ -41,6 +41,7 @@ const billing_routes_1 = require("./modules/billing/billing.routes");
 const admin_wallet_routes_1 = require("./modules/admin-wallet/admin-wallet.routes");
 const chat_routes_1 = require("./modules/chat/chat.routes");
 const astrologer_chat_routes_1 = require("./modules/chat/astrologer-chat.routes");
+const admin_chat_routes_1 = require("./modules/chat/admin-chat.routes");
 const astrologer_presence_routes_1 = require("./modules/astrologer-presence/routes/astrologer-presence.routes");
 const customer_presence_routes_1 = require("./modules/astrologer-presence/routes/customer-presence.routes");
 const admin_presence_routes_1 = require("./modules/astrologer-presence/routes/admin-presence.routes");
@@ -186,6 +187,7 @@ function createApp() {
     app.use('/api/v1/admin', admin_wallet_routes_1.adminWalletRoutes);
     app.use('/api/v1/chat', chat_routes_1.chatRoutes);
     app.use('/api/v1/astrologer/chat', astrologer_chat_routes_1.astrologerChatRoutes);
+    app.use('/api/v1/admin/chat', admin_chat_routes_1.adminChatRoutes);
     app.use('/api/v1/masters', partner_routes_1.mastersRoutes);
     app.use('/api/v1/partner', partner_routes_1.partnerRoutes);
     app.use('/api/v1/calls', calls_routes_1.callSignalingRoutes);

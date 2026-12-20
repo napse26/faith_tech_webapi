@@ -35,6 +35,7 @@ import { consultationBillingRoutes } from './modules/billing/billing.routes';
 import { adminWalletRoutes } from './modules/admin-wallet/admin-wallet.routes';
 import { chatRoutes } from './modules/chat/chat.routes';
 import { astrologerChatRoutes } from './modules/chat/astrologer-chat.routes';
+import { adminChatRoutes } from './modules/chat/admin-chat.routes';
 import { astrologerPresenceRoutes } from './modules/astrologer-presence/routes/astrologer-presence.routes';
 import { customerPresenceRoutes } from './modules/astrologer-presence/routes/customer-presence.routes';
 import { adminPresenceRoutes } from './modules/astrologer-presence/routes/admin-presence.routes';
@@ -223,6 +224,7 @@ export function createApp(): Express {
   app.use('/api/v1/admin', adminWalletRoutes);
   app.use('/api/v1/chat', chatRoutes);
   app.use('/api/v1/astrologer/chat', astrologerChatRoutes);
+  app.use('/api/v1/admin/chat', adminChatRoutes);
   app.use('/api/v1/masters', mastersRoutes);
   app.use('/api/v1/partner', partnerRoutes);
   app.use('/api/v1/calls', callSignalingRoutes);

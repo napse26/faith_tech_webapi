@@ -18,8 +18,13 @@ router.post('/requests/:sessionId/accept', astrologerChatController.acceptReques
 router.post('/requests/:sessionId/reject', validate({ body: rejectChatRequestSchema }), astrologerChatController.rejectRequest);
 
 // 2. Astrologer chat sessions
+router.get('/active', astrologerChatController.getActiveSession);
 router.get('/sessions', astrologerChatController.listAstrologerSessions);
 router.get('/sessions/:sessionId', chatController.getSessionDetails);
+router.post('/sessions/:sessionId/reconnect', chatController.reconnectSession);
+router.get('/sessions/:sessionId/summary', chatController.getSessionSummary);
+router.post('/sessions/:sessionId/read', astrologerChatController.markMessagesRead);
+router.post('/sessions/:sessionId/read-cursor', astrologerChatController.markMessagesRead);
 router.post('/sessions/:sessionId/end', validate({ body: endChatSessionSchema }), astrologerChatController.endSession);
 
 // 3. Astrologer messages

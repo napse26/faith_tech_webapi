@@ -9067,6 +9067,25 @@
         }
       }
     },
+    "/api/v1/chat/active": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Customer)"
+        ],
+        "summary": "Get customer's current active or non-expired pending chat session",
+        "description": "Used for session recovery after app relaunch or network reconnect.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active/pending session details or null"
+          }
+        }
+      }
+    },
     "/api/v1/chat/sessions": {
       "get": {
         "tags": [
@@ -9141,6 +9160,90 @@
         "responses": {
           "200": {
             "description": "Chat session details"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/sessions/{sessionId}/reconnect": {
+      "post": {
+        "tags": [
+          "Astrology Chat (Customer)"
+        ],
+        "summary": "Retrieve authoritative session recovery state on reconnect or app relaunch",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recovery state retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/sessions/{sessionId}/summary": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Customer)"
+        ],
+        "summary": "Get authoritative current or final billing summary for a chat session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing summary retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/sessions/{sessionId}/read": {
+      "post": {
+        "tags": [
+          "Astrology Chat (Customer)"
+        ],
+        "summary": "Mark astrologer messages in a session as read",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages marked as read"
           }
         }
       }
@@ -9228,6 +9331,15 @@
           {
             "name": "before",
             "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "ISO timestamp cursor to fetch messages sent after this time (reconnect sync)",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -9491,6 +9603,24 @@
         }
       }
     },
+    "/api/v1/astrologer/chat/active": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Get astrologer's current active chat session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active session details or null"
+          }
+        }
+      }
+    },
     "/api/v1/astrologer/chat/sessions": {
       "get": {
         "tags": [
@@ -9541,6 +9671,234 @@
         }
       }
     },
+    "/api/v1/astrologer/chat/sessions/{sessionId}": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Get details and customer profile for a specific astrologer chat session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat session details retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/chat/sessions/{sessionId}/messages": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Get messages in an astrologer chat session (supports before/after cursors)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat messages retrieved"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Send message as astrologer in active chat session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "messageType": {
+                    "type": "string",
+                    "enum": [
+                      "TEXT",
+                      "IMAGE",
+                      "AUDIO",
+                      "DOCUMENT",
+                      "SYSTEM",
+                      "PROFILE_CARD"
+                    ],
+                    "default": "TEXT"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "clientMessageId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Chat message sent successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/chat/sessions/{sessionId}/reconnect": {
+      "post": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Retrieve authoritative astrologer session recovery state on reconnect",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recovery state retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/chat/sessions/{sessionId}/summary": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Get authoritative billing & earnings summary for an astrologer chat session",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Billing summary retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/astrologer/chat/sessions/{sessionId}/read": {
+      "post": {
+        "tags": [
+          "Astrology Chat (Astrologer)"
+        ],
+        "summary": "Mark customer messages in a session as read",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages marked as read"
+          }
+        }
+      }
+    },
     "/api/v1/astrologer/chat/sessions/{sessionId}/end": {
       "post": {
         "tags": [
@@ -9580,6 +9938,141 @@
         "responses": {
           "200": {
             "description": "Chat consultation concluded successfully"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/chat/sessions": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Admin)"
+        ],
+        "summary": "Search and monitor chat sessions across the platform",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Admin chat sessions retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/chat/sessions/{sessionId}": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Admin)"
+        ],
+        "summary": "Inspect chat session timeline, billing intervals, and audit events",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session details retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/chat/sessions/{sessionId}/messages": {
+      "get": {
+        "tags": [
+          "Astrology Chat (Admin)"
+        ],
+        "summary": "Audited admin access to chat messages (requires audit reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audited chat messages retrieved"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/chat/sessions/{sessionId}/end": {
+      "post": {
+        "tags": [
+          "Astrology Chat (Admin)"
+        ],
+        "summary": "Admin force-end active chat session with final billing reconciliation",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session force-ended"
           }
         }
       }

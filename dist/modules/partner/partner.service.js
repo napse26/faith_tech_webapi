@@ -1001,9 +1001,20 @@ class PartnerService {
                 updated_on: new Date(),
             },
         });
-        if (input.isOnline !== undefined) {
+        if (input.isOnline === true) {
             await presence_service_1.presenceService
-                .updateAvailability(userId, { isAvailable: input.isOnline })
+                .goOnline(userId, {
+                deviceId: `partner-settings-${userId.toString()}`,
+                fallbackSessionId: `partner-settings-${userId.toString()}`,
+            })
+                .catch(() => undefined);
+        }
+        else if (input.isOnline === false) {
+            await presence_service_1.presenceService
+                .goOffline(userId, {
+                allDevices: true,
+                fallbackSessionId: `partner-settings-${userId.toString()}`,
+            })
                 .catch(() => undefined);
         }
         return {
