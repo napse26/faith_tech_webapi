@@ -6,6 +6,7 @@ const presence_constants_1 = require("../constants/presence.constants");
 const presence_repository_1 = require("../repositories/presence.repository");
 const redis_presence_service_1 = require("./redis-presence.service");
 const logger_1 = require("../../../common/utils/logger");
+const db_clock_1 = require("../../../common/utils/db-clock");
 // In-memory throttle map to avoid writing every 15s heartbeat to PostgreSQL
 const lastDbHeartbeatWrite = new Map();
 class HeartbeatService {
@@ -13,7 +14,7 @@ class HeartbeatService {
      * Registers or refreshes an astrologer device session in both Redis and PostgreSQL.
      */
     async registerSession(params) {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const session = await presence_repository_1.presenceRepository.upsertConnectedDevice({
             astrologerId: params.astrologerId,
             deviceId: params.deviceId,
@@ -36,7 +37,7 @@ class HeartbeatService {
      * - Updates PostgreSQL only when throttle window has elapsed or when in degraded mode (Redis unavailable).
      */
     async recordHeartbeat(params) {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const deviceKey = `${params.astrologerId}:${params.deviceId}`;
         // Verify device session exists and belongs to this astrologer
         const dbSession = await presence_repository_1.presenceRepository.findDeviceSession(params.astrologerId, params.deviceId);
@@ -87,7 +88,7 @@ class HeartbeatService {
      * Disconnects a single device session and returns the count of remaining active devices.
      */
     async disconnectDevice(params) {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         await presence_repository_1.presenceRepository.disconnectDevice(params.astrologerId, params.deviceId, now);
         await redis_presence_service_1.redisPresenceService.removeDevice({
             astrologerId: params.astrologerId,
@@ -101,7 +102,7 @@ class HeartbeatService {
      * Disconnects all devices for an astrologer.
      */
     async disconnectAllDevices(astrologerId) {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         await presence_repository_1.presenceRepository.disconnectAllDevices(astrologerId, now);
         await redis_presence_service_1.redisPresenceService.clearAllDevices(astrologerId);
         const prefix = `${astrologerId}:`;
@@ -124,7 +125,7 @@ class HeartbeatService {
         }
         // Controlled degraded mode: count DB connected devices whose heartbeat is still fresh
         const dbDevices = await presence_repository_1.presenceRepository.findConnectedDevices(astrologerId);
-        const nowMs = Date.now();
+        const nowMs = (await (0, db_clock_1.getDbNow)()).getTime();
         // Allow small grace window (TTL + DB sync interval) in degraded mode so active heartbeats aren't prematurely dropped
         const maxAgeMs = presence_constants_1.PRESENCE_CONFIG.PRESENCE_TTL_MS + presence_constants_1.PRESENCE_CONFIG.DB_HEARTBEAT_SYNC_INTERVAL_MS;
         const validDevices = dbDevices.filter((d) => {

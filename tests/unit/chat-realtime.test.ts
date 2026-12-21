@@ -96,6 +96,12 @@ describe('Real-Time Chat Module — End-to-End Business Rules', () => {
     (presenceService.onConsultationStarted as jest.Mock).mockResolvedValue(undefined);
     (presenceService.onConsultationEnded as jest.Mock).mockResolvedValue(undefined);
     (astrologerPricingService.resolveActiveRateForConsultation as jest.Mock).mockResolvedValue({
+      chargedPrice: 25,
+      basePrice: 25,
+      offerPrice: null,
+      discountPercentage: null,
+      currency: 'INR',
+      pricingRequestId: null,
       effective_price: 25,
       regular_price: 25,
       offer_price: null,
@@ -155,8 +161,36 @@ describe('Real-Time Chat Module — End-to-End Business Rules', () => {
     });
   });
 
-  describe('2. Billing Starts ONLY After Chat Starts (PENDING = Zero Charge)', () => {
-    it('creates PENDING chat request without starting billing or debiting wallet', async () => {
+  describe('2. Minimum 5-Minute Balance & Billing Starts ONLY After Chat Starts (PENDING = Zero Charge)', () => {
+    it('rejects chat initiation when wallet balance is below 5 minutes of chat rate', async () => {
+      (prisma.astrologers.findFirst as jest.Mock).mockResolvedValue({
+        astrologer_id: BigInt(10),
+        user_id: BigInt(100),
+        display_name: 'Meera Tarot Reader',
+        is_online: true,
+        is_busy: false,
+        chat_consultations_enabled: true,
+        chat_rate: 25,
+        astrologer_presence: { status: 'ONLINE', is_on_break: false },
+      });
+      (prisma.chat_sessions.findFirst as jest.Mock).mockResolvedValue(null);
+      // 5 minutes * ₹25/min = ₹125 minimum required; ₹100 (4 mins) must be rejected
+      (walletService.getBalance as jest.Mock).mockResolvedValue({
+        available_balance: 100,
+      });
+
+      await expect(
+        chatService.requestChat(BigInt(55), { astrologerId: 10 })
+      ).rejects.toMatchObject({
+        errorCode: 'INSUFFICIENT_BALANCE',
+        statusCode: 400,
+      });
+
+      expect(prisma.chat_sessions.create).not.toHaveBeenCalled();
+      expect(chatBillingService.startBilling).not.toHaveBeenCalled();
+    });
+
+    it('creates PENDING chat request without starting billing or debiting wallet when balance meets 5-minute minimum', async () => {
       (prisma.astrologers.findFirst as jest.Mock).mockResolvedValue({
         astrologer_id: BigInt(10),
         user_id: BigInt(100),

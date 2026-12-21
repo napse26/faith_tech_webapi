@@ -92,6 +92,12 @@ describe('Complete QA Checklist Verification (Sections 1–6 + Live Presence Syn
     (presenceService.onConsultationStarted as jest.Mock).mockResolvedValue(undefined);
     (presenceService.onConsultationEnded as jest.Mock).mockResolvedValue(undefined);
     (astrologerPricingService.resolveActiveRateForConsultation as jest.Mock).mockResolvedValue({
+      chargedPrice: 25,
+      basePrice: 25,
+      offerPrice: null,
+      discountPercentage: null,
+      currency: 'INR',
+      pricingRequestId: null,
       effective_price: 25,
       regular_price: 25,
       offer_price: null,
@@ -139,7 +145,7 @@ describe('Complete QA Checklist Verification (Sections 1–6 + Live Presence Syn
       },
     ]);
     (prisma.chat_sessions.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.chat_sessions.update as jest.Mock).mockResolvedValue({});
+    (prisma.chat_sessions.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
     (prisma.astrologers.update as jest.Mock).mockResolvedValue({});
     (prisma.chat_session_events.create as jest.Mock).mockResolvedValue({});
 
@@ -151,6 +157,23 @@ describe('Complete QA Checklist Verification (Sections 1–6 + Live Presence Syn
     expect(custExp?.payload.chat_session_id).toBe('sess-exp-1');
     expect(custExp?.payload.sessionId).toBe('sess-exp-1');
     expect(astroExp?.payload.chat_session_id).toBe('sess-exp-1');
+  });
+
+  it('1.7b Race guard: sweepExpiredChatRequests does NOT expire or broadcast if session was just accepted concurrently', async () => {
+    (prisma.chat_sessions.findMany as jest.Mock).mockResolvedValue([
+      {
+        chat_session_id: 'sess-race-1',
+        customer_user_id: BigInt(55),
+        astrologer_id: BigInt(10),
+        astrologers: { astrologer_id: BigInt(10), display_name: 'Meera' },
+      },
+    ]);
+    (prisma.chat_sessions.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+    const count = await sweepExpiredChatRequests();
+    expect(count).toBe(0);
+    expect(emitted.some((e) => e.event === 'chat:request:expired')).toBe(false);
+    expect(prisma.chat_session_events.create).not.toHaveBeenCalled();
   });
 
   it('1.8 Customer cancels before acceptance -> CANCELLED, ₹0 charged, notifies astrologer', async () => {

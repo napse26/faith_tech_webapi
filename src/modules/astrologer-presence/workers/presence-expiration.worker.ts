@@ -3,6 +3,7 @@ import { PRESENCE_CONFIG } from '../constants/presence.constants';
 import { presenceRepository } from '../repositories/presence.repository';
 import { redisPresenceService } from '../services/redis-presence.service';
 import { presenceService } from '../services/presence.service';
+import { getDbNow } from '../../../common/utils/db-clock';
 
 let timer: NodeJS.Timeout | null = null;
 let isRunning = false;
@@ -26,7 +27,7 @@ export async function runPresenceExpirationSweep(): Promise<{
   let expiredBreaks = 0;
 
   try {
-    const now = new Date();
+    const now = await getDbNow();
     const affectedAstrologers = new Set<bigint>();
     const redisUp = redisPresenceService.isAvailable();
 

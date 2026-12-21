@@ -7,6 +7,7 @@ const database_1 = require("../config/database");
 const socket_1 = require("../realtime/socket");
 const logger_1 = require("../common/utils/logger");
 const presence_service_1 = require("../modules/astrologer-presence/services/presence.service");
+const db_clock_1 = require("../common/utils/db-clock");
 let timer = null;
 let isRunning = false;
 /**
@@ -17,7 +18,7 @@ async function sweepExpiredChatRequests() {
         return 0;
     isRunning = true;
     try {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const expiredSessions = await database_1.prisma.chat_sessions.findMany({
             where: {
                 status: 'PENDING',
@@ -35,12 +36,18 @@ async function sweepExpiredChatRequests() {
             return 0;
         }
         const io = (0, socket_1.getSocketIO)();
+        let expiredCount = 0;
         for (const session of expiredSessions) {
             try {
-                await database_1.prisma.$transaction(async (tx) => {
-                    // 1. Update session status
-                    await tx.chat_sessions.update({
-                        where: { chat_session_id: session.chat_session_id },
+                const transitioned = await database_1.prisma.$transaction(async (tx) => {
+                    // 1. Atomic conditional guard: ONLY expire if still PENDING and genuinely past expires_at.
+                    // Prevents overwriting a session that the astrologer just accepted concurrently.
+                    const claimed = await tx.chat_sessions.updateMany({
+                        where: {
+                            chat_session_id: session.chat_session_id,
+                            status: 'PENDING',
+                            expires_at: { lte: now }
+                        },
                         data: {
                             status: 'EXPIRED',
                             billing_status: 'NOT_STARTED',
@@ -49,6 +56,9 @@ async function sweepExpiredChatRequests() {
                             updated_at: now
                         }
                     });
+                    if (claimed.count === 0) {
+                        return false;
+                    }
                     // 2. Ensure astrologer busy flag is reset ONLY if no other active consultation exists
                     const activeOther = await tx.chat_sessions.findFirst({
                         where: {
@@ -73,7 +83,12 @@ async function sweepExpiredChatRequests() {
                             }
                         }
                     });
+                    return true;
                 });
+                if (!transitioned) {
+                    continue;
+                }
+                expiredCount += 1;
                 // 4. Notify customer and astrologer via realtime socket
                 if (io) {
                     const payload = {
@@ -104,7 +119,7 @@ async function sweepExpiredChatRequests() {
             }
         }
         isRunning = false;
-        return expiredSessions.length;
+        return expiredCount;
     }
     catch (err) {
         logger_1.logger.error({ err }, 'Error running chat expiry sweeper');

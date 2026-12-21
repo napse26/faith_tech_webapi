@@ -5,6 +5,7 @@ const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
+const db_clock_1 = require("../../common/utils/db-clock");
 class ChatBillingService {
     /**
      * Initializes billing upon astrologer acceptance (ONLY when chat transitions to ACTIVE).
@@ -37,6 +38,7 @@ class ChatBillingService {
             idempotencyKey,
             remarks: `Minute 1 charge for chat consultation`
         });
+        const now = await (0, db_clock_1.getDbNow)();
         // Record billing entry
         await database_1.prisma.chat_billing_entries.create({
             data: {
@@ -46,7 +48,7 @@ class ChatBillingService {
                 wallet_transaction_id: BigInt(debitResult.transactionId),
                 status: 'CHARGED',
                 idempotency_key: idempotencyKey,
-                billed_at: new Date()
+                billed_at: now
             }
         });
         // Update session state
@@ -57,7 +59,7 @@ class ChatBillingService {
                 billable_minutes: 1,
                 gross_amount: rate,
                 billing_status: 'RUNNING',
-                updated_at: new Date()
+                updated_at: now
             }
         });
         logger_1.logger.info({ sessionId, rate }, 'Started billing minute 1 successfully');
@@ -73,7 +75,8 @@ class ChatBillingService {
         if (!session || session.status !== 'ACTIVE' || !session.billing_started_at) {
             return { active: false };
         }
-        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - session.billing_started_at.getTime()) / 1000));
+        const now = await (0, db_clock_1.getDbNow)();
+        const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000));
         const requiredMinute = Math.max(1, Math.ceil(Math.max(1, elapsedSeconds) / 60));
         const rate = Number(session.rate_per_minute);
         if (requiredMinute <= session.last_billed_minute) {
@@ -136,7 +139,7 @@ class ChatBillingService {
                     wallet_transaction_id: BigInt(debitResult.transactionId),
                     status: 'CHARGED',
                     idempotency_key: idempotencyKey,
-                    billed_at: new Date()
+                    billed_at: now
                 }
             });
             const updatedGross = Number((Number(session.gross_amount) + rate).toFixed(2));
@@ -146,7 +149,7 @@ class ChatBillingService {
                     last_billed_minute: nextMinute,
                     billable_minutes: nextMinute,
                     gross_amount: updatedGross,
-                    updated_at: new Date()
+                    updated_at: now
                 }
             });
             const remainingAfter = Math.max(0, Number((walletBalance.available_balance - rate).toFixed(2)));
@@ -187,7 +190,7 @@ class ChatBillingService {
         if (!session || session.status === 'COMPLETED' || session.status === 'CANCELLED' || session.status === 'REJECTED') {
             return session;
         }
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const rate = Number(session.rate_per_minute);
         const billableMinutes = session.billable_minutes > 0 ? session.billable_minutes : (session.billing_started_at ? 1 : 0);
         const grossAmount = Number((billableMinutes * rate).toFixed(2));

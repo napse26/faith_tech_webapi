@@ -14,6 +14,10 @@ import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { getDbNow } from '../../common/utils/db-clock';
+
+const MIN_CHAT_START_MINUTES = 5;
+const CHAT_REQUEST_TIMEOUT_SECONDS = 30;
 
 export class ChatService {
   /**
@@ -158,9 +162,10 @@ export class ChatService {
         }
       });
       if (existingByClientId) {
+        const dbNow = await getDbNow();
         const remainingSeconds = Math.max(
           0,
-          Math.ceil((existingByClientId.expires_at.getTime() - Date.now()) / 1000)
+          Math.ceil((existingByClientId.expires_at.getTime() - dbNow.getTime()) / 1000)
         );
         return {
           chat_session_id: existingByClientId.chat_session_id,
@@ -170,6 +175,8 @@ export class ChatService {
           currency: existingByClientId.currency,
           expires_at: existingByClientId.expires_at,
           timeout_seconds: remainingSeconds,
+          remaining_seconds: remainingSeconds,
+          server_time: dbNow.toISOString(),
           astrologer: {
             astrologer_id: Number(existingByClientId.astrologers.astrologer_id),
             display_name: existingByClientId.astrologers.display_name,
@@ -223,7 +230,8 @@ export class ChatService {
 
     if (astrologer.astrologer_presence) {
       const p = astrologer.astrologer_presence;
-      if (p.status === 'ON_BREAK' || (p.is_on_break && (!p.break_expires_at || p.break_expires_at > new Date()))) {
+      const checkNow = await getDbNow();
+      if (p.status === 'ON_BREAK' || (p.is_on_break && (!p.break_expires_at || p.break_expires_at > checkNow))) {
         throw new BadRequestError(
           'Astrologer is currently on a break and not accepting new chats.',
           'ASTROLOGER_ON_BREAK',
@@ -279,21 +287,26 @@ export class ChatService {
       astrologerId,
       'CHAT'
     );
-    const ratePerMinute = pricingSnapshot.chargedPrice;
+    const resolvedPrice =
+      typeof pricingSnapshot?.chargedPrice === 'number' && Number.isFinite(pricingSnapshot.chargedPrice)
+        ? pricingSnapshot.chargedPrice
+        : Number((pricingSnapshot as any)?.effective_price ?? astrologer.chat_rate ?? 0);
+    const ratePerMinute = Number(resolvedPrice.toFixed(2));
     const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
 
-    // 4. Verify wallet has at least 1 minute of funds (based on active approved offer/base rate)
+    // 4. Verify wallet has at least 5 minutes of funds (based on active approved offer/base rate)
+    const minRequiredBalance = Number((ratePerMinute * MIN_CHAT_START_MINUTES).toFixed(2));
     const wallet = await walletService.getBalance(customerUserId);
-    if (wallet.available_balance < ratePerMinute) {
+    if (wallet.available_balance < minRequiredBalance) {
       throw new BadRequestError(
-        `Insufficient wallet balance. You need at least ₹${ratePerMinute.toFixed(2)} for the first minute. Your balance is ₹${wallet.available_balance.toFixed(2)}.`,
+        `Insufficient wallet balance. Minimum ${MIN_CHAT_START_MINUTES} minutes balance (₹${minRequiredBalance.toFixed(2)} at ₹${ratePerMinute.toFixed(2)}/min) is required to start a chat. Your balance is ₹${wallet.available_balance.toFixed(2)}.`,
         'INSUFFICIENT_BALANCE'
       );
     }
 
-    // 5. Create PENDING session with locked pricing snapshot & 30s timeout
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 30000); // 30 seconds expiry
+    // 5. Create PENDING session anchored strictly to PostgreSQL DB clock (clock-skew immune)
+    const now = await getDbNow();
+    const expiresAt = new Date(now.getTime() + CHAT_REQUEST_TIMEOUT_SECONDS * 1000);
 
     const session = await prisma.chat_sessions.create({
       data: {
@@ -347,7 +360,8 @@ export class ChatService {
         customer_profile: customerProfile,
         rate_per_minute: ratePerMinute,
         expires_at: expiresAt.toISOString(),
-        timeout_seconds: 30
+        timeout_seconds: CHAT_REQUEST_TIMEOUT_SECONDS,
+        server_time: now.toISOString()
       });
     }
 
@@ -358,7 +372,9 @@ export class ChatService {
       pricing_snapshot: pricingSnapshot,
       currency: session.currency,
       expires_at: session.expires_at,
-      timeout_seconds: 30,
+      timeout_seconds: CHAT_REQUEST_TIMEOUT_SECONDS,
+      remaining_seconds: CHAT_REQUEST_TIMEOUT_SECONDS,
+      server_time: now.toISOString(),
       customer_profile: customerProfile,
       astrologer: {
         astrologer_id: Number(astrologer.astrologer_id),
@@ -373,7 +389,7 @@ export class ChatService {
    */
   async getPendingRequestsForAstrologer(astrologerUserId: bigint) {
     const astro = await this.getAstrologerByUserId(astrologerUserId);
-    const now = new Date();
+    const now = await getDbNow();
 
     const requests = await prisma.chat_sessions.findMany({
       where: {
@@ -413,7 +429,7 @@ export class ChatService {
    */
   async acceptChat(astrologerUserId: bigint, sessionId: string) {
     const astro = await this.getAstrologerByUserId(astrologerUserId);
-    const now = new Date();
+    const now = await getDbNow();
 
     const session = await prisma.chat_sessions.findUnique({
       where: { chat_session_id: sessionId }
@@ -580,8 +596,10 @@ export class ChatService {
         customer_user_id: Number(session.customer_user_id),
         customer_profile: customerProfile,
         billing_started_at: now.toISOString(),
+        server_time: now.toISOString(),
         rate_per_minute: rate,
-        first_message: formattedIntroMessage
+        first_message: formattedIntroMessage,
+        profile_message: formattedIntroMessage
       };
 
       io.to(`user:${session.customer_user_id}`).emit('chat:request:accepted', startedPayload);
@@ -852,17 +870,22 @@ export class ChatService {
       throw new ForbiddenError('You are not authorized to view this session', 'FORBIDDEN');
     }
 
+    const now = await getDbNow();
     const customerProfile = await this.getCustomerBasicProfile(session.customer_user_id);
     const elapsedSeconds = session.billing_started_at
       ? Math.max(
           0,
           Math.floor(
-            ((session.ended_at ? session.ended_at.getTime() : Date.now()) -
+            ((session.ended_at ? session.ended_at.getTime() : now.getTime()) -
               session.billing_started_at.getTime()) /
               1000
           )
         )
       : 0;
+    const remainingSeconds =
+      session.status === 'PENDING' && session.expires_at
+        ? Math.max(0, Math.ceil((session.expires_at.getTime() - now.getTime()) / 1000))
+        : 0;
 
     return {
       chat_session_id: session.chat_session_id,
@@ -871,6 +894,8 @@ export class ChatService {
       rate_per_minute: Number(session.rate_per_minute),
       billable_minutes: session.billable_minutes,
       elapsed_seconds: elapsedSeconds,
+      remaining_seconds: remainingSeconds,
+      server_time: now.toISOString(),
       gross_amount: Number(session.gross_amount),
       astrologer_earning: isAstrologer ? Number(session.astrologer_earning) : undefined,
       requested_at: session.requested_at,
@@ -902,7 +927,7 @@ export class ChatService {
    * 8b. Get active or non-expired pending session for recovery on app reopen / reconnect
    */
   async getActiveSession(userId: bigint, role: 'CUSTOMER' | 'ASTROLOGER') {
-    const now = new Date();
+    const now = await getDbNow();
     const where: any =
       role === 'CUSTOMER'
         ? {
@@ -1001,7 +1026,7 @@ export class ChatService {
       last_message_id: latestMsg?.chat_message_id ?? null,
       last_message_sent_at: latestMsg?.sent_at?.toISOString() ?? null,
       unread_count: unreadCount,
-      server_time: new Date().toISOString()
+      server_time: (await getDbNow()).toISOString()
     };
   }
 

@@ -8,6 +8,7 @@ const presence_constants_1 = require("../constants/presence.constants");
 const presence_repository_1 = require("../repositories/presence.repository");
 const redis_presence_service_1 = require("../services/redis-presence.service");
 const presence_service_1 = require("../services/presence.service");
+const db_clock_1 = require("../../../common/utils/db-clock");
 let timer = null;
 let isRunning = false;
 /**
@@ -24,7 +25,7 @@ async function runPresenceExpirationSweep() {
     let expiredDevices = 0;
     let expiredBreaks = 0;
     try {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const affectedAstrologers = new Set();
         const redisUp = redis_presence_service_1.redisPresenceService.isAvailable();
         // 1. Detect stale/expired device sessions

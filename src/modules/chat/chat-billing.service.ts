@@ -2,6 +2,7 @@ import { prisma } from '../../config/database';
 import { walletService } from '../wallet/wallet.service';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
+import { getDbNow } from '../../common/utils/db-clock';
 
 export class ChatBillingService {
   /**
@@ -41,6 +42,8 @@ export class ChatBillingService {
       remarks: `Minute 1 charge for chat consultation`
     });
 
+    const now = await getDbNow();
+
     // Record billing entry
     await prisma.chat_billing_entries.create({
       data: {
@@ -50,7 +53,7 @@ export class ChatBillingService {
         wallet_transaction_id: BigInt(debitResult.transactionId),
         status: 'CHARGED',
         idempotency_key: idempotencyKey,
-        billed_at: new Date()
+        billed_at: now
       }
     });
 
@@ -62,7 +65,7 @@ export class ChatBillingService {
         billable_minutes: 1,
         gross_amount: rate,
         billing_status: 'RUNNING',
-        updated_at: new Date()
+        updated_at: now
       }
     });
 
@@ -82,7 +85,8 @@ export class ChatBillingService {
       return { active: false };
     }
 
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - session.billing_started_at.getTime()) / 1000));
+    const now = await getDbNow();
+    const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000));
     const requiredMinute = Math.max(1, Math.ceil(Math.max(1, elapsedSeconds) / 60));
     const rate = Number(session.rate_per_minute);
 
@@ -152,7 +156,7 @@ export class ChatBillingService {
           wallet_transaction_id: BigInt(debitResult.transactionId),
           status: 'CHARGED',
           idempotency_key: idempotencyKey,
-          billed_at: new Date()
+          billed_at: now
         }
       });
 
@@ -164,7 +168,7 @@ export class ChatBillingService {
           last_billed_minute: nextMinute,
           billable_minutes: nextMinute,
           gross_amount: updatedGross,
-          updated_at: new Date()
+          updated_at: now
         }
       });
 
@@ -209,7 +213,7 @@ export class ChatBillingService {
       return session;
     }
 
-    const now = new Date();
+    const now = await getDbNow();
     const rate = Number(session.rate_per_minute);
     const billableMinutes = session.billable_minutes > 0 ? session.billable_minutes : (session.billing_started_at ? 1 : 0);
     const grossAmount = Number((billableMinutes * rate).toFixed(2));

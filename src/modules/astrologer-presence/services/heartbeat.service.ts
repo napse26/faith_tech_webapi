@@ -3,6 +3,7 @@ import { PRESENCE_CONFIG } from '../constants/presence.constants';
 import { presenceRepository } from '../repositories/presence.repository';
 import { redisPresenceService } from './redis-presence.service';
 import { logger } from '../../../common/utils/logger';
+import { getDbNow } from '../../../common/utils/db-clock';
 
 // In-memory throttle map to avoid writing every 15s heartbeat to PostgreSQL
 const lastDbHeartbeatWrite = new Map<string, number>();
@@ -16,7 +17,7 @@ export class HeartbeatService {
     deviceId: string;
     socketSessionId?: string | null;
   }) {
-    const now = new Date();
+    const now = await getDbNow();
     const session = await presenceRepository.upsertConnectedDevice({
       astrologerId: params.astrologerId,
       deviceId: params.deviceId,
@@ -51,7 +52,7 @@ export class HeartbeatService {
     ttlMs: number;
     storage: 'REDIS' | 'DEGRADED_POSTGRES';
   }> {
-    const now = new Date();
+    const now = await getDbNow();
     const deviceKey = `${params.astrologerId}:${params.deviceId}`;
 
     // Verify device session exists and belongs to this astrologer
@@ -128,7 +129,7 @@ export class HeartbeatService {
     deviceId: string;
     socketSessionId?: string | null;
   }): Promise<number> {
-    const now = new Date();
+    const now = await getDbNow();
     await presenceRepository.disconnectDevice(params.astrologerId, params.deviceId, now);
     await redisPresenceService.removeDevice({
       astrologerId: params.astrologerId,
@@ -144,7 +145,7 @@ export class HeartbeatService {
    * Disconnects all devices for an astrologer.
    */
   async disconnectAllDevices(astrologerId: bigint): Promise<void> {
-    const now = new Date();
+    const now = await getDbNow();
     await presenceRepository.disconnectAllDevices(astrologerId, now);
     await redisPresenceService.clearAllDevices(astrologerId);
     const prefix = `${astrologerId}:`;
@@ -169,7 +170,7 @@ export class HeartbeatService {
 
     // Controlled degraded mode: count DB connected devices whose heartbeat is still fresh
     const dbDevices = await presenceRepository.findConnectedDevices(astrologerId);
-    const nowMs = Date.now();
+    const nowMs = (await getDbNow()).getTime();
     // Allow small grace window (TTL + DB sync interval) in degraded mode so active heartbeats aren't prematurely dropped
     const maxAgeMs = PRESENCE_CONFIG.PRESENCE_TTL_MS + PRESENCE_CONFIG.DB_HEARTBEAT_SYNC_INTERVAL_MS;
     const validDevices = dbDevices.filter((d) => {
