@@ -9,8 +9,21 @@ exports.disconnectDatabase = disconnectDatabase;
 const client_1 = require("@prisma/client");
 const env_1 = require("./env");
 const logger_1 = require("../common/utils/logger");
+function resolveDatabaseUrlWithSafePool() {
+    const raw = process.env.DATABASE_URL?.trim();
+    if (!raw)
+        return undefined;
+    // Supabase session pooler enforces pool_size=15; cap per-instance Prisma pool unless explicitly configured
+    if (raw.includes('connection_limit='))
+        return raw;
+    const sep = raw.includes('?') ? '&' : '?';
+    const defaultLimit = env_1.env.NODE_ENV === 'production' ? 8 : 4;
+    return `${raw}${sep}connection_limit=${defaultLimit}&pool_timeout=20`;
+}
+const resolvedDbUrl = resolveDatabaseUrlWithSafePool();
 exports.basePrisma = global.basePrisma ||
     new client_1.PrismaClient({
+        ...(resolvedDbUrl ? { datasources: { db: { url: resolvedDbUrl } } } : {}),
         log: env_1.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error']
     });
 if (env_1.env.NODE_ENV !== 'production') {

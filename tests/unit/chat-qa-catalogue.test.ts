@@ -80,12 +80,14 @@ jest.mock('../../src/realtime/socket', () => ({
 
 describe('Comprehensive QA Catalogue — Gap Closure Suite', () => {
   const emitted: Array<{ room: string; event: string; payload: any }> = [];
+  const makeEmitter = (rooms: string[]): any => ({
+    to: jest.fn((nextRoom: string) => makeEmitter([...rooms, nextRoom])),
+    emit: jest.fn((event: string, payload: any) => {
+      rooms.forEach((room) => emitted.push({ room, event, payload }));
+    }),
+  });
   const mockIo = {
-    to: jest.fn((room: string) => ({
-      emit: jest.fn((event: string, payload: any) => {
-        emitted.push({ room, event, payload });
-      }),
-    })),
+    to: jest.fn((room: string) => makeEmitter([room])),
   };
 
   beforeEach(() => {

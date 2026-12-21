@@ -527,10 +527,14 @@ class ChatService {
                 profile_message: formattedIntroMessage
             };
             io.to(`user:${session.customer_user_id}`).emit('chat:request:accepted', startedPayload);
-            io.to(`chat:${sessionId}`).emit('chat:session:started', startedPayload);
-            io.to(`user:${session.customer_user_id}`).emit('chat:session:started', startedPayload);
-            io.to(`astrologer:${astro.astrologer_id}`).emit('chat:session:started', startedPayload);
-            io.to(`chat:${sessionId}`).emit('chat:message:new', formattedIntroMessage);
+            io.to(`chat:${sessionId}`)
+                .to(`user:${session.customer_user_id}`)
+                .to(`astrologer:${astro.astrologer_id}`)
+                .emit('chat:session:started', startedPayload);
+            io.to(`chat:${sessionId}`)
+                .to(`user:${session.customer_user_id}`)
+                .to(`astrologer:${astro.astrologer_id}`)
+                .emit('chat:message:new', formattedIntroMessage);
         }
         return {
             chat_session_id: updated.chat_session_id,
@@ -1397,10 +1401,14 @@ class ChatService {
             } : null,
             sent_at: msg.sent_at
         };
-        // Emit live message to Socket.IO room AFTER durable DB commit
+        // Emit live message to chat room AND both participant personal rooms (Socket.IO deduplicates per socket)
+        // so delivery succeeds immediately even if a client is reconnecting or still joining the chat room.
         const io = (0, socket_1.getSocketIO)();
         if (io) {
-            io.to(`chat:${sessionId}`).emit('chat:message:new', formatted);
+            io.to(`chat:${sessionId}`)
+                .to(`user:${session.customer_user_id}`)
+                .to(`astrologer:${session.astrologer_id}`)
+                .emit('chat:message:new', formatted);
         }
         return formatted;
     }

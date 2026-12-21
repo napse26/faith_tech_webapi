@@ -79,12 +79,14 @@ jest.mock('../../src/realtime/socket', () => ({
 
 describe('Real-Time Chat Module — End-to-End Business Rules', () => {
   const emittedEvents: Array<{ room: string; event: string; payload: any }> = [];
+  const makeEmitter = (rooms: string[]): any => ({
+    to: jest.fn((nextRoom: string) => makeEmitter([...rooms, nextRoom])),
+    emit: jest.fn((event: string, payload: any) => {
+      rooms.forEach((room) => emittedEvents.push({ room, event, payload }));
+    }),
+  });
   const mockIo = {
-    to: jest.fn((room: string) => ({
-      emit: jest.fn((event: string, payload: any) => {
-        emittedEvents.push({ room, event, payload });
-      }),
-    })),
+    to: jest.fn((room: string) => makeEmitter([room])),
   };
 
   beforeEach(() => {
