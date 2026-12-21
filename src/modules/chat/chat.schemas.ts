@@ -25,9 +25,17 @@ export const sendChatMessageSchema = z.object({
 export const createAttachmentUploadSchema = z.object({
   filename: z.string().min(1).max(255),
   mimeType: z.string().min(1).max(150),
-  sizeBytes: z.number().int().positive().max(52428800, 'Maximum file size is 50MB'),
+  sizeBytes: z.number().int().positive().max(15728640, 'Maximum file size is 15MB'),
   mediaType: z.enum(['IMAGE', 'FILE', 'VOICE']),
-  durationSeconds: z.number().int().positive().max(600).optional()
+  durationSeconds: z.number().int().positive().max(600).optional(),
+  headerBase64: z.string().max(4096).optional(),
+  magicBytesHex: z.string().max(2048).optional()
+});
+
+export const adminRefundChatSessionSchema = z.object({
+  amount: z.coerce.number().positive('Refund amount must be greater than 0'),
+  reason: z.string().trim().min(5, 'Audit reason (min 5 characters) is required').max(500),
+  idempotencyKey: z.string().trim().min(4).max(120).optional()
 });
 
 export const rejectChatRequestSchema = z.object({

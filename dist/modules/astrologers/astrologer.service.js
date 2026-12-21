@@ -6,6 +6,7 @@ const app_error_1 = require("../../common/errors/app-error");
 const cache_1 = require("../../common/utils/cache");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
+const chat_service_1 = require("../chat/chat.service");
 class AstrologerService {
     // Helper: Find astrologer by userId
     async getAstrologerByUserId(userId) {
@@ -712,18 +713,12 @@ class AstrologerService {
     }
     // 9. PUBLIC DISCOVERY (Customers)
     formatAstrologerCard(astro, livePresence, approvedPricing) {
-        const isOnline = Boolean(astro.is_online);
-        const isBusy = Boolean(astro.is_busy);
-        let status = 'OFFLINE';
-        if (livePresence) {
-            status = livePresence.status;
-        }
-        else if (isOnline) {
-            status = isBusy ? 'BUSY' : 'ONLINE';
-        }
-        const isAvailable = livePresence ? livePresence.isAvailable : isOnline && !isBusy;
-        const canAcceptChat = livePresence ? livePresence.canAcceptChat : isAvailable;
-        const canAcceptCall = livePresence ? livePresence.canAcceptCall : isAvailable;
+        const status = livePresence ? livePresence.status : 'OFFLINE';
+        const isBusy = status === 'BUSY' || status === 'ON_CHAT' || status === 'ON_CALL';
+        const isOnline = status === 'ONLINE' || isBusy;
+        const isAvailable = livePresence ? livePresence.isAvailable : false;
+        const canAcceptChat = livePresence ? livePresence.canAcceptChat : false;
+        const canAcceptCall = livePresence ? livePresence.canAcceptCall : false;
         const lastSeenAt = livePresence ? livePresence.lastSeenAt : null;
         const specializations = (astro.astrologer_specializations || []).map((item) => {
             const s = item.specializations || item;
@@ -809,6 +804,8 @@ class AstrologerService {
             is_verified: astro.is_verified !== null && astro.is_verified !== undefined ? Boolean(astro.is_verified) : null,
             is_recommended: astro.is_recommended !== null && astro.is_recommended !== undefined ? Boolean(astro.is_recommended) : null,
             is_featured: astro.is_featured !== null && astro.is_featured !== undefined ? Boolean(astro.is_featured) : false,
+            is_online: isOnline,
+            is_busy: isBusy,
             response_time_minutes: astro.response_time_minutes !== null && astro.response_time_minutes !== undefined ? Number(astro.response_time_minutes) : null,
             availability: {
                 status,
@@ -845,13 +842,15 @@ class AstrologerService {
             languageId: query.languageId,
             sortBy: query.sortBy || 'default'
         })}`;
-        return cache_1.appCache.getOrSet(cacheKey, 15, async () => {
+        const catalogResult = await cache_1.appCache.getOrSet(cacheKey, 15, async () => {
             const skip = (page - 1) * limit;
             const where = {
                 onboarding_status: { in: ['APPROVED', 'SELECTED'] }
             };
             if (query.isOnline !== undefined) {
-                where.is_online = query.isOnline;
+                where.astrologer_presence = query.isOnline
+                    ? { is: { status: { in: ['ONLINE', 'BUSY', 'ON_CHAT', 'ON_CALL'] } } }
+                    : { isNot: { status: { in: ['ONLINE', 'BUSY', 'ON_CHAT', 'ON_CALL'] } } };
             }
             if (query.gender) {
                 where.gender = query.gender;
@@ -931,14 +930,11 @@ class AstrologerService {
                 })
             ]);
             const ids = list.map(a => a.astrologer_id);
-            const [presenceMap, pricingMap] = ids.length > 0
-                ? await Promise.all([
-                    presence_service_1.presenceService.getEffectivePresenceMap(ids),
-                    pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
-                ])
-                : [new Map(), new Map()];
+            const pricingMap = ids.length > 0
+                ? await pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
+                : new Map();
             return {
-                astrologers: list.map(a => this.formatAstrologerCard(a, presenceMap.get(a.astrologer_id.toString()), pricingMap.get(a.astrologer_id.toString()))),
+                astrologers: list.map(a => this.formatAstrologerCard(a, undefined, pricingMap.get(a.astrologer_id.toString()))),
                 pagination: {
                     total,
                     page,
@@ -947,10 +943,46 @@ class AstrologerService {
                 }
             };
         });
+        // Always overlay LIVE authoritative presence OUTSIDE cache so status is immediate & never stale
+        const ids = catalogResult.astrologers.map((a) => BigInt(a.astrologer_id));
+        const presenceMap = ids.length > 0
+            ? await presence_service_1.presenceService.getEffectivePresenceMap(ids)
+            : new Map();
+        const enrichedAstrologers = catalogResult.astrologers.map((card) => {
+            const live = presenceMap.get(String(card.astrologer_id));
+            const liveStatus = live?.status ?? 'OFFLINE';
+            const liveIsBusy = liveStatus === 'BUSY' || liveStatus === 'ON_CHAT' || liveStatus === 'ON_CALL';
+            const liveIsOnline = liveStatus === 'ONLINE' || liveIsBusy;
+            const liveIsAvailable = live?.isAvailable ?? false;
+            return {
+                ...card,
+                is_online: liveIsOnline,
+                is_busy: liveIsBusy,
+                availability: {
+                    ...card.availability,
+                    status: liveStatus,
+                    is_available: liveIsAvailable,
+                    can_accept_chat: live?.canAcceptChat ?? false,
+                    can_accept_call: live?.canAcceptCall ?? false,
+                    last_seen_at: live?.lastSeenAt ?? null
+                },
+                services: Array.isArray(card.services)
+                    ? card.services.map((s) => ({ ...s, is_available: liveIsAvailable }))
+                    : card.services
+            };
+        });
+        return {
+            astrologers: query.isOnline === true
+                ? enrichedAstrologers.filter((a) => a.is_online)
+                : query.isOnline === false
+                    ? enrichedAstrologers.filter((a) => !a.is_online)
+                    : enrichedAstrologers,
+            pagination: catalogResult.pagination
+        };
     }
     async getPublicProfile(astrologerId) {
         const cacheKey = `astrologers:public:profile:${astrologerId.toString()}`;
-        return cache_1.appCache.getOrSet(cacheKey, 20, async () => {
+        const cachedCard = await cache_1.appCache.getOrSet(cacheKey, 20, async () => {
             const astro = await database_1.prisma.astrologers.findFirst({
                 where: {
                     astrologer_id: astrologerId,
@@ -993,12 +1025,34 @@ class AstrologerService {
             if (!astro) {
                 throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
             }
-            const [presenceMap, pricingMap] = await Promise.all([
-                presence_service_1.presenceService.getEffectivePresenceMap([astro.astrologer_id]),
-                pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers([astro.astrologer_id])
+            const pricingMap = await pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers([
+                astro.astrologer_id
             ]);
-            return this.formatAstrologerCard(astro, presenceMap.get(astro.astrologer_id.toString()), pricingMap.get(astro.astrologer_id.toString()));
+            return this.formatAstrologerCard(astro, undefined, pricingMap.get(astro.astrologer_id.toString()));
         });
+        // Always overlay LIVE authoritative presence OUTSIDE cache
+        const presenceMap = await presence_service_1.presenceService.getEffectivePresenceMap([astrologerId]);
+        const live = presenceMap.get(astrologerId.toString());
+        const liveStatus = live?.status ?? 'OFFLINE';
+        const liveIsBusy = liveStatus === 'BUSY' || liveStatus === 'ON_CHAT' || liveStatus === 'ON_CALL';
+        const liveIsOnline = liveStatus === 'ONLINE' || liveIsBusy;
+        const liveIsAvailable = live?.isAvailable ?? false;
+        return {
+            ...cachedCard,
+            is_online: liveIsOnline,
+            is_busy: liveIsBusy,
+            availability: {
+                ...cachedCard.availability,
+                status: liveStatus,
+                is_available: liveIsAvailable,
+                can_accept_chat: live?.canAcceptChat ?? false,
+                can_accept_call: live?.canAcceptCall ?? false,
+                last_seen_at: live?.lastSeenAt ?? null
+            },
+            services: Array.isArray(cachedCard.services)
+                ? cachedCard.services.map((s) => ({ ...s, is_available: liveIsAvailable }))
+                : cachedCard.services
+        };
     }
     async getPublicAvailability(astrologerId) {
         const cacheKey = `astrologers:public:availability:${astrologerId.toString()}`;
@@ -1570,9 +1624,23 @@ class AstrologerService {
                 }
             });
         });
+        // CHAT-017: Safely settle any ACTIVE chats, reject any PENDING requests, and force presence OFFLINE
+        const chatImpact = await chat_service_1.chatService
+            .handleAstrologerSuspended(astrologerId, adminUserId, dto.reason)
+            .catch(() => ({ rejected_pending: 0, ended_active: 0 }));
+        await presence_service_1.presenceService
+            .adminOverrideAvailability({
+            astrologerId,
+            adminUserId,
+            isAvailable: false,
+            forceOffline: true,
+            reason: dto.reason || 'Astrologer suspended by admin'
+        })
+            .catch(() => { });
         return {
             astrologerId,
             status: 'SUSPENDED',
+            chatImpact,
             message: 'Astrologer suspended'
         };
     }

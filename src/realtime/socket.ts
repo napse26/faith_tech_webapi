@@ -25,6 +25,7 @@ export interface AuthenticatedSocket extends PresenceAwareSocket {
   userRoles?: string[];
   deviceId?: string;
   sessionId?: string;
+  isPublicObserver?: boolean;
 }
 
 function getCorsOrigins(): string | string[] {
@@ -74,6 +75,14 @@ export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServ
           : null);
 
       if (!token) {
+        // Allow read-only public presence observers (Homepage / Listing / Detail for guest users)
+        // Strictly no userId/astrologerId is assigned, so all chat/astrologer/admin events remain blocked.
+        if (socket.handshake.auth?.mode === 'public-presence') {
+          socket.isPublicObserver = true;
+          socket.userRole = 'GUEST';
+          socket.userRoles = ['GUEST'];
+          return next();
+        }
         return next(new Error('Authentication token required'));
       }
 
@@ -403,7 +412,11 @@ export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServ
         return;
       }
       try {
-        const res = await chatService.markMessagesRead(socket.userId, data.sessionId);
+        const res = await chatService.markMessagesRead(
+          socket.userId,
+          data.sessionId,
+          data.lastReadMessageId
+        );
         ack?.({ ok: true, updatedCount: res.updatedCount, readAt: res.readAt });
       } catch (err: any) {
         logger.error({ err, sessionId: data.sessionId }, 'Error in chat read handler');

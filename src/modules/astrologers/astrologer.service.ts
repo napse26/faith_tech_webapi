@@ -4,6 +4,7 @@ import { appCache } from '../../common/utils/cache';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { PublicAstrologerPresence } from '../astrologer-presence/types/presence.types';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { chatService } from '../chat/chat.service';
 import { CustomerServicePricingView } from '../astrologer-pricing/types/pricing.types';
 import {
   UpdateAstrologerProfileDto,
@@ -871,17 +872,12 @@ export class AstrologerService {
     livePresence?: PublicAstrologerPresence,
     approvedPricing?: CustomerServicePricingView[]
   ) {
-    const isOnline = Boolean(astro.is_online);
-    const isBusy = Boolean(astro.is_busy);
-    let status: string = 'OFFLINE';
-    if (livePresence) {
-      status = livePresence.status;
-    } else if (isOnline) {
-      status = isBusy ? 'BUSY' : 'ONLINE';
-    }
-    const isAvailable = livePresence ? livePresence.isAvailable : isOnline && !isBusy;
-    const canAcceptChat = livePresence ? livePresence.canAcceptChat : isAvailable;
-    const canAcceptCall = livePresence ? livePresence.canAcceptCall : isAvailable;
+    const status: string = livePresence ? livePresence.status : 'OFFLINE';
+    const isBusy = status === 'BUSY' || status === 'ON_CHAT' || status === 'ON_CALL';
+    const isOnline = status === 'ONLINE' || isBusy;
+    const isAvailable = livePresence ? livePresence.isAvailable : false;
+    const canAcceptChat = livePresence ? livePresence.canAcceptChat : false;
+    const canAcceptCall = livePresence ? livePresence.canAcceptCall : false;
     const lastSeenAt = livePresence ? livePresence.lastSeenAt : null;
 
     const specializations = (astro.astrologer_specializations || []).map((item: any) => {
@@ -986,6 +982,8 @@ export class AstrologerService {
       is_verified: astro.is_verified !== null && astro.is_verified !== undefined ? Boolean(astro.is_verified) : null,
       is_recommended: astro.is_recommended !== null && astro.is_recommended !== undefined ? Boolean(astro.is_recommended) : null,
       is_featured: astro.is_featured !== null && astro.is_featured !== undefined ? Boolean(astro.is_featured) : false,
+      is_online: isOnline,
+      is_busy: isBusy,
       response_time_minutes: astro.response_time_minutes !== null && astro.response_time_minutes !== undefined ? Number(astro.response_time_minutes) : null,
       availability: {
         status,
@@ -1024,127 +1022,166 @@ export class AstrologerService {
       sortBy: query.sortBy || 'default'
     })}`;
 
-    return appCache.getOrSet(cacheKey, 15, async () => {
-      const skip = (page - 1) * limit;
+      const catalogResult = await appCache.getOrSet(cacheKey, 15, async () => {
+        const skip = (page - 1) * limit;
 
-      const where: any = {
-        onboarding_status: { in: ['APPROVED', 'SELECTED'] }
-      };
-
-      if (query.isOnline !== undefined) {
-        where.is_online = query.isOnline;
-      }
-
-      if (query.gender) {
-        where.gender = query.gender;
-      }
-
-      if (query.isFeatured !== undefined) {
-        where.is_featured = query.isFeatured;
-      }
-
-      if (query.isRecommended !== undefined) {
-        where.is_recommended = query.isRecommended;
-      }
-
-      if (query.search) {
-        where.OR = [
-          { display_name: { contains: query.search, mode: 'insensitive' } },
-          { astrology_tradition: { contains: query.search, mode: 'insensitive' } },
-          { city: { contains: query.search, mode: 'insensitive' } }
-        ];
-      }
-
-      if (query.specializationId) {
-        where.astrologer_specializations = {
-          some: { specialization_id: query.specializationId }
+        const where: any = {
+          onboarding_status: { in: ['APPROVED', 'SELECTED'] }
         };
-      }
 
-      if (query.languageId) {
-        where.astrologer_languages = {
-          some: { language_id: query.languageId }
-        };
-      }
+        if (query.isOnline !== undefined) {
+          where.astrologer_presence = query.isOnline
+            ? { is: { status: { in: ['ONLINE', 'BUSY', 'ON_CHAT', 'ON_CALL'] } } }
+            : { isNot: { status: { in: ['ONLINE', 'BUSY', 'ON_CHAT', 'ON_CALL'] } } };
+        }
 
-      let orderBy: any = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
-      if (query.sortBy === 'experience') orderBy = [{ is_featured: 'desc' }, { experience_years: 'desc' }];
-      if (query.sortBy === 'price_asc') orderBy = [{ is_featured: 'desc' }, { chat_rate: 'asc' }];
-      if (query.sortBy === 'price_desc') orderBy = [{ is_featured: 'desc' }, { chat_rate: 'desc' }];
-      if (query.sortBy === 'rating') orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
+        if (query.gender) {
+          where.gender = query.gender;
+        }
 
-      const [total, list] = await Promise.all([
-        prisma.astrologers.count({ where }),
-        prisma.astrologers.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy,
-          select: {
-            astrologer_id: true,
-            display_name: true,
-            gender: true,
-            experience_years: true,
-            qualification: true,
-            about_me: true,
-            profile_image: true,
-            cover_image: true,
-            chat_rate: true,
-            call_rate: true,
-            video_rate: true,
-            avg_rating: true,
-            total_reviews: true,
-            total_consultations: true,
-            is_verified: true,
-            is_recommended: true,
-            is_featured: true,
-            response_time_minutes: true,
-            waiting_list_count: true,
-            profile_badges: true,
-            is_online: true,
-            is_busy: true,
-            astrology_tradition: true,
-            city: true,
-            state: true,
-            astrologer_specializations: {
-              select: { specializations: true }
-            },
-            astrologer_languages: {
-              select: { languages: true }
+        if (query.isFeatured !== undefined) {
+          where.is_featured = query.isFeatured;
+        }
+
+        if (query.isRecommended !== undefined) {
+          where.is_recommended = query.isRecommended;
+        }
+
+        if (query.search) {
+          where.OR = [
+            { display_name: { contains: query.search, mode: 'insensitive' } },
+            { astrology_tradition: { contains: query.search, mode: 'insensitive' } },
+            { city: { contains: query.search, mode: 'insensitive' } }
+          ];
+        }
+
+        if (query.specializationId) {
+          where.astrologer_specializations = {
+            some: { specialization_id: query.specializationId }
+          };
+        }
+
+        if (query.languageId) {
+          where.astrologer_languages = {
+            some: { language_id: query.languageId }
+          };
+        }
+
+        let orderBy: any = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
+        if (query.sortBy === 'experience') orderBy = [{ is_featured: 'desc' }, { experience_years: 'desc' }];
+        if (query.sortBy === 'price_asc') orderBy = [{ is_featured: 'desc' }, { chat_rate: 'asc' }];
+        if (query.sortBy === 'price_desc') orderBy = [{ is_featured: 'desc' }, { chat_rate: 'desc' }];
+        if (query.sortBy === 'rating') orderBy = [{ is_featured: 'desc' }, { avg_rating: 'desc' }];
+
+        const [total, list] = await Promise.all([
+          prisma.astrologers.count({ where }),
+          prisma.astrologers.findMany({
+            where,
+            skip,
+            take: limit,
+            orderBy,
+            select: {
+              astrologer_id: true,
+              display_name: true,
+              gender: true,
+              experience_years: true,
+              qualification: true,
+              about_me: true,
+              profile_image: true,
+              cover_image: true,
+              chat_rate: true,
+              call_rate: true,
+              video_rate: true,
+              avg_rating: true,
+              total_reviews: true,
+              total_consultations: true,
+              is_verified: true,
+              is_recommended: true,
+              is_featured: true,
+              response_time_minutes: true,
+              waiting_list_count: true,
+              profile_badges: true,
+              is_online: true,
+              is_busy: true,
+              astrology_tradition: true,
+              city: true,
+              state: true,
+              astrologer_specializations: {
+                select: { specializations: true }
+              },
+              astrologer_languages: {
+                select: { languages: true }
+              }
             }
-          }
-        })
-      ]);
+          })
+        ]);
 
-      const ids = list.map(a => a.astrologer_id);
-      const [presenceMap, pricingMap] = ids.length > 0
-        ? await Promise.all([
-            presenceService.getEffectivePresenceMap(ids),
-            astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
-          ])
-        : [new Map(), new Map()];
+        const ids = list.map(a => a.astrologer_id);
+        const pricingMap = ids.length > 0
+          ? await astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
+          : new Map();
+
+        return {
+          astrologers: list.map(a =>
+            this.formatAstrologerCard(
+              a,
+              undefined,
+              pricingMap.get(a.astrologer_id.toString())
+            )
+          ),
+          pagination: {
+            total,
+            page,
+            limit,
+            total_pages: Math.ceil(total / limit)
+          }
+        };
+      });
+
+      // Always overlay LIVE authoritative presence OUTSIDE cache so status is immediate & never stale
+      const ids = catalogResult.astrologers.map((a: any) => BigInt(a.astrologer_id));
+      const presenceMap = ids.length > 0
+        ? await presenceService.getEffectivePresenceMap(ids)
+        : new Map<string, PublicAstrologerPresence>();
+
+      const enrichedAstrologers = catalogResult.astrologers.map((card: any) => {
+        const live = presenceMap.get(String(card.astrologer_id));
+        const liveStatus = live?.status ?? 'OFFLINE';
+        const liveIsBusy = liveStatus === 'BUSY' || liveStatus === 'ON_CHAT' || liveStatus === 'ON_CALL';
+        const liveIsOnline = liveStatus === 'ONLINE' || liveIsBusy;
+        const liveIsAvailable = live?.isAvailable ?? false;
+        return {
+          ...card,
+          is_online: liveIsOnline,
+          is_busy: liveIsBusy,
+          availability: {
+            ...card.availability,
+            status: liveStatus,
+            is_available: liveIsAvailable,
+            can_accept_chat: live?.canAcceptChat ?? false,
+            can_accept_call: live?.canAcceptCall ?? false,
+            last_seen_at: live?.lastSeenAt ?? null
+          },
+          services: Array.isArray(card.services)
+            ? card.services.map((s: any) => ({ ...s, is_available: liveIsAvailable }))
+            : card.services
+        };
+      });
 
       return {
-        astrologers: list.map(a =>
-          this.formatAstrologerCard(
-            a,
-            presenceMap.get(a.astrologer_id.toString()),
-            pricingMap.get(a.astrologer_id.toString())
-          )
-        ),
-        pagination: {
-          total,
-          page,
-          limit,
-          total_pages: Math.ceil(total / limit)
-        }
+        astrologers:
+          query.isOnline === true
+            ? enrichedAstrologers.filter((a: any) => a.is_online)
+            : query.isOnline === false
+              ? enrichedAstrologers.filter((a: any) => !a.is_online)
+              : enrichedAstrologers,
+        pagination: catalogResult.pagination
       };
-    });
-  }
+    }
 
   async getPublicProfile(astrologerId: bigint) {
     const cacheKey = `astrologers:public:profile:${astrologerId.toString()}`;
-    return appCache.getOrSet(cacheKey, 20, async () => {
+    const cachedCard = await appCache.getOrSet(cacheKey, 20, async () => {
       const astro = await prisma.astrologers.findFirst({
         where: {
           astrologer_id: astrologerId,
@@ -1189,16 +1226,40 @@ export class AstrologerService {
         throw new NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
       }
 
-      const [presenceMap, pricingMap] = await Promise.all([
-        presenceService.getEffectivePresenceMap([astro.astrologer_id]),
-        astrologerPricingService.getApprovedPricingMapForAstrologers([astro.astrologer_id])
+      const pricingMap = await astrologerPricingService.getApprovedPricingMapForAstrologers([
+        astro.astrologer_id
       ]);
       return this.formatAstrologerCard(
         astro,
-        presenceMap.get(astro.astrologer_id.toString()),
+        undefined,
         pricingMap.get(astro.astrologer_id.toString())
       );
     });
+
+    // Always overlay LIVE authoritative presence OUTSIDE cache
+    const presenceMap = await presenceService.getEffectivePresenceMap([astrologerId]);
+    const live = presenceMap.get(astrologerId.toString());
+    const liveStatus = live?.status ?? 'OFFLINE';
+    const liveIsBusy = liveStatus === 'BUSY' || liveStatus === 'ON_CHAT' || liveStatus === 'ON_CALL';
+    const liveIsOnline = liveStatus === 'ONLINE' || liveIsBusy;
+    const liveIsAvailable = live?.isAvailable ?? false;
+
+    return {
+      ...cachedCard,
+      is_online: liveIsOnline,
+      is_busy: liveIsBusy,
+      availability: {
+        ...cachedCard.availability,
+        status: liveStatus,
+        is_available: liveIsAvailable,
+        can_accept_chat: live?.canAcceptChat ?? false,
+        can_accept_call: live?.canAcceptCall ?? false,
+        last_seen_at: live?.lastSeenAt ?? null
+      },
+      services: Array.isArray(cachedCard.services)
+        ? cachedCard.services.map((s: any) => ({ ...s, is_available: liveIsAvailable }))
+        : cachedCard.services
+    };
   }
 
   async getPublicAvailability(astrologerId: bigint) {
@@ -1851,9 +1912,25 @@ export class AstrologerService {
       });
     });
 
+    // CHAT-017: Safely settle any ACTIVE chats, reject any PENDING requests, and force presence OFFLINE
+    const chatImpact = await chatService
+      .handleAstrologerSuspended(astrologerId, adminUserId, dto.reason)
+      .catch(() => ({ rejected_pending: 0, ended_active: 0 }));
+
+    await presenceService
+      .adminOverrideAvailability({
+        astrologerId,
+        adminUserId,
+        isAvailable: false,
+        forceOffline: true,
+        reason: dto.reason || 'Astrologer suspended by admin'
+      })
+      .catch(() => {});
+
     return {
       astrologerId,
       status: 'SUSPENDED',
+      chatImpact,
       message: 'Astrologer suspended'
     };
   }

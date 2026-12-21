@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.presenceService = exports.PresenceService = void 0;
 const database_1 = require("../../../config/database");
 const app_error_1 = require("../../../common/errors/app-error");
+const cache_1 = require("../../../common/utils/cache");
+const db_clock_1 = require("../../../common/utils/db-clock");
 const presence_constants_1 = require("../constants/presence.constants");
 const presence_repository_1 = require("../repositories/presence.repository");
 const presence_calculator_service_1 = require("./presence-calculator.service");
@@ -34,7 +36,7 @@ class PresenceService {
      * Ensures PostgreSQL, Redis, legacy astrologer flags, audit logs, and Socket.IO broadcasts stay 100% consistent.
      */
     async recalculateAndSync(params) {
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const existing = await presence_repository_1.presenceRepository.getOrCreatePresence(params.astrologerId, params.tx);
         const previousStatus = existing.status;
         const activeDeviceCount = params.overrideActiveDeviceCount !== undefined
@@ -126,7 +128,7 @@ class PresenceService {
         const lastSeenAt = updated.status === 'OFFLINE'
             ? (updated.last_offline_at || updated.last_heartbeat_at || updated.updated_at).toISOString()
             : null;
-        if (statusChanged) {
+        if (statusChanged || params.forceLog) {
             presence_events_1.presenceEventsEmitter.emitPresenceUpdated({
                 astrologerId: Number(params.astrologerId),
                 status: updated.status,
@@ -136,7 +138,9 @@ class PresenceService {
                 canAcceptCall: calculated.canAcceptCall,
                 lastSeenAt,
                 timestamp: now.toISOString()
-            });
+            }, true);
+            // Immediately evict any cached public astrologer list/profile snapshots
+            cache_1.appCache.invalidatePrefix('astrologers:public:').catch(() => { });
         }
         const ownPresence = {
             astrologerId: Number(params.astrologerId),
@@ -316,7 +320,7 @@ class PresenceService {
             });
             activeCount = 1;
         }
-        const now = new Date();
+        const now = await (0, db_clock_1.getDbNow)();
         const breakExpiresAt = params.durationMinutes
             ? new Date(now.getTime() + params.durationMinutes * 60 * 1000)
             : null;
@@ -430,28 +434,38 @@ class PresenceService {
      * GET /api/v1/astrologers/:id/presence
      */
     async getSingleAstrologerPresence(astrologerId) {
-        // Try Redis first for ultra-fast live response
+        // Try Redis first for ultra-fast live response, verifying active devices for non-OFFLINE states
         const cached = await redis_presence_service_1.redisPresenceService.getPresence(astrologerId);
         if (cached) {
-            return this.toPublicPresence(astrologerId, cached.status, cached.lastOfflineAt, cached.lastHeartbeatAt);
-        }
-        const astro = await database_1.prisma.astrologers.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                onboarding_status: { in: ['APPROVED', 'SELECTED'] }
-            },
-            select: {
-                astrologer_id: true,
-                is_online: true,
-                is_busy: true,
-                updated_on: true,
-                astrologer_presence: true
+            let effectiveStatus = cached.status;
+            if (effectiveStatus !== 'OFFLINE') {
+                const activeDevices = await redis_presence_service_1.redisPresenceService.getActiveDeviceIds(astrologerId);
+                if (activeDevices !== null && activeDevices.length === 0) {
+                    effectiveStatus = 'OFFLINE';
+                }
             }
-        });
+            return this.toPublicPresence(astrologerId, effectiveStatus, cached.lastOfflineAt, cached.lastHeartbeatAt);
+        }
+        const [now, astro] = await Promise.all([
+            (0, db_clock_1.getDbNow)(),
+            database_1.prisma.astrologers.findFirst({
+                where: {
+                    astrologer_id: astrologerId,
+                    onboarding_status: { in: ['APPROVED', 'SELECTED'] }
+                },
+                select: {
+                    astrologer_id: true,
+                    is_online: true,
+                    is_busy: true,
+                    updated_on: true,
+                    astrologer_presence: true
+                }
+            })
+        ]);
         if (!astro) {
             throw new app_error_1.NotFoundError('Astrologer not found or not approved', 'ASTROLOGER_NOT_FOUND');
         }
-        const effectiveStatus = this.resolveStatusFromDbRow(astro);
+        const effectiveStatus = this.resolveStatusFromDbRow(astro, now);
         return this.toPublicPresence(astro.astrologer_id, effectiveStatus, astro.astrologer_presence?.last_offline_at || astro.updated_on, astro.astrologer_presence?.last_heartbeat_at);
     }
     /**
@@ -469,19 +483,29 @@ class PresenceService {
                 missingBigInts.push(BigInt(idStr));
             }
         }
-        // 2. Single batched PostgreSQL query for cache misses
-        const dbRows = await presence_repository_1.presenceRepository.findApprovedAstrologersWithPresence(missingBigInts);
+        // 2. Single batched PostgreSQL query for cache misses (anchored to DB clock)
+        const [now, dbRows] = await Promise.all([
+            missingBigInts.length > 0 ? (0, db_clock_1.getDbNow)() : Promise.resolve(new Date()),
+            presence_repository_1.presenceRepository.findApprovedAstrologersWithPresence(missingBigInts)
+        ]);
         const dbMap = new Map(dbRows.map((row) => [row.astrologer_id.toString(), row]));
         const results = [];
         for (const idStr of uniqueIds) {
             const cached = redisMap.get(idStr);
             if (cached) {
-                results.push(this.toPublicPresence(Number(idStr), cached.status, cached.lastOfflineAt, cached.lastHeartbeatAt));
+                let effectiveStatus = cached.status;
+                if (effectiveStatus !== 'OFFLINE') {
+                    const activeDevices = await redis_presence_service_1.redisPresenceService.getActiveDeviceIds(idStr);
+                    if (activeDevices !== null && activeDevices.length === 0) {
+                        effectiveStatus = 'OFFLINE';
+                    }
+                }
+                results.push(this.toPublicPresence(Number(idStr), effectiveStatus, cached.lastOfflineAt, cached.lastHeartbeatAt));
                 continue;
             }
             const row = dbMap.get(idStr);
             if (row) {
-                const status = this.resolveStatusFromDbRow(row);
+                const status = this.resolveStatusFromDbRow(row, now);
                 results.push(this.toPublicPresence(row.astrologer_id, status, row.astrologer_presence?.last_offline_at || row.updated_on, row.astrologer_presence?.last_heartbeat_at));
             }
         }
@@ -493,13 +517,18 @@ class PresenceService {
     async getOnlineAstrologers(filter) {
         const { total, list, page, limit } = await presence_repository_1.presenceRepository.findOnlineAstrologers(filter);
         const ids = list.map((a) => a.astrologer_id);
-        const [redisMap, pricingMap] = await Promise.all([
+        const [now, redisMap, pricingMap] = await Promise.all([
+            (0, db_clock_1.getDbNow)(),
             redis_presence_service_1.redisPresenceService.getPresenceBulk(ids),
             pricing_service_1.astrologerPricingService.getApprovedPricingMapForAstrologers(ids)
         ]);
-        const astrologers = list.map((astro) => {
+        const astrologers = list
+            .map((astro) => {
             const cached = redisMap.get(astro.astrologer_id.toString());
-            const effectiveStatus = cached?.status || this.resolveStatusFromDbRow(astro);
+            const effectiveStatus = cached?.status || this.resolveStatusFromDbRow(astro, now);
+            if (effectiveStatus !== 'ONLINE') {
+                return null;
+            }
             const flags = presence_calculator_service_1.presenceCalculatorService.getBookabilityFromStatus(effectiveStatus);
             const approvedServices = pricingMap.get(astro.astrologer_id.toString()) || [];
             const pricingByType = new Map(approvedServices.map((s) => [s.serviceType, s]));
@@ -553,7 +582,8 @@ class PresenceService {
                     language_name: item.languages.language_name
                 }))
             };
-        });
+        })
+            .filter((item) => item !== null);
         return {
             astrologers,
             pagination: {
@@ -730,7 +760,7 @@ class PresenceService {
         // 2. Check break / away / offline presence state
         const presence = astro.astrologer_presence;
         if (presence) {
-            const now = new Date();
+            const now = await (0, db_clock_1.getDbNow)();
             const breakActive = presence.is_on_break &&
                 (!presence.break_expires_at || presence.break_expires_at.getTime() > now.getTime());
             if (breakActive || presence.status === 'ON_BREAK') {
@@ -872,22 +902,25 @@ class PresenceService {
      * Resolves effective status safely from a PostgreSQL row when Redis is unavailable.
      * Never falsely reports a stale disconnected astrologer as ONLINE in degraded mode.
      */
-    resolveStatusFromDbRow(row) {
+    resolveStatusFromDbRow(row, referenceNow) {
         const p = row.astrologer_presence;
         if (!p) {
-            if (row.is_online) {
-                return row.is_busy ? 'BUSY' : 'ONLINE';
-            }
+            // Never falsely report an astrologer without a live presence record as ONLINE
             return 'OFFLINE';
         }
-        const now = new Date();
-        // If heartbeat exists and is way past TTL + sync grace, do not falsely report ONLINE
+        const now = referenceNow ?? new Date();
+        // Require CONNECTED state AND a fresh heartbeat (within TTL + sync grace) to be non-OFFLINE
         let hasActiveDevice = p.connection_status === 'CONNECTED';
-        if (hasActiveDevice && p.last_heartbeat_at) {
-            const ageMs = now.getTime() - p.last_heartbeat_at.getTime();
-            const maxDegradedAgeMs = presence_constants_1.PRESENCE_CONFIG.PRESENCE_TTL_MS + presence_constants_1.PRESENCE_CONFIG.DB_HEARTBEAT_SYNC_INTERVAL_MS;
-            if (!redis_presence_service_1.redisPresenceService.isAvailable() && ageMs > maxDegradedAgeMs) {
+        if (hasActiveDevice) {
+            if (!p.last_heartbeat_at) {
                 hasActiveDevice = false;
+            }
+            else {
+                const ageMs = now.getTime() - p.last_heartbeat_at.getTime();
+                const maxDegradedAgeMs = presence_constants_1.PRESENCE_CONFIG.PRESENCE_TTL_MS + presence_constants_1.PRESENCE_CONFIG.DB_HEARTBEAT_SYNC_INTERVAL_MS;
+                if (!redis_presence_service_1.redisPresenceService.isAvailable() && ageMs > maxDegradedAgeMs) {
+                    hasActiveDevice = false;
+                }
             }
         }
         const calculated = presence_calculator_service_1.presenceCalculatorService.calculate({

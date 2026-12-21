@@ -1,6 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateAdmin } from '../../common/middleware/auth.middleware';
+import { validate } from '../../common/middleware/validate';
 import { chatService } from './chat.service';
+import { chatBillingService } from './chat-billing.service';
+import { adminRefundChatSessionSchema } from './chat.schemas';
 import { createSuccessResponse } from '../../common/types/api-response';
 
 const router = Router();
@@ -56,6 +59,38 @@ router.post('/sessions/:sessionId/end', async (req: Request, res: Response, next
     const reason = req.body?.reason ? String(req.body.reason) : 'ADMIN_FORCE_ENDED';
     const result = await chatService.adminForceEndSession(req.user!.userId, String(req.params.sessionId), reason);
     res.status(200).json(createSuccessResponse(result, 'Chat session force-ended by admin', req.traceId));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 5. BILL-012 / ADM-003 / ADM-004: Idempotent admin chat refund with permission & audit trail
+router.post(
+  '/sessions/:sessionId/refund',
+  validate({ body: adminRefundChatSessionSchema }),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const roles = req.user?.roles || (req.user?.role ? [req.user.role] : []);
+      const result = await chatService.adminRefundSession(
+        req.user!.userId,
+        roles,
+        String(req.params.sessionId),
+        req.body
+      );
+      res.status(200).json(createSuccessResponse(result, 'Admin chat refund processed', req.traceId));
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// 6. BILL-018: Billing ledger vs session total reconciliation check
+router.get('/reconciliation', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sessionId = req.query.sessionId ? String(req.query.sessionId) : undefined;
+    const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 100;
+    const result = await chatBillingService.reconcileSessionBilling(sessionId, limit);
+    res.status(200).json(createSuccessResponse(result, 'Chat billing reconciliation completed', req.traceId));
   } catch (error) {
     next(error);
   }

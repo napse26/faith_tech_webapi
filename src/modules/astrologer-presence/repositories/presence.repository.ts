@@ -1,5 +1,6 @@
 import { Prisma, PresenceStatus, ConnectionStatus } from '@prisma/client';
 import { prisma } from '../../../config/database';
+import { getDbNow } from '../../../common/utils/db-clock';
 import { AdminPresenceFilter, OnlineAstrologersFilter } from '../types/presence.types';
 
 export class PresenceRepository {
@@ -288,12 +289,12 @@ export class PresenceRepository {
     forceLog?: boolean;
     tx?: Prisma.TransactionClient;
   }) {
-    const now = new Date();
-    const isOnline = params.newStatus !== 'OFFLINE';
+    const now = await getDbNow();
     const isBusy =
       params.newStatus === 'BUSY' ||
       params.newStatus === 'ON_CHAT' ||
       params.newStatus === 'ON_CALL';
+    const isOnline = params.newStatus === 'ONLINE' || isBusy;
 
     const run = async (db: Prisma.TransactionClient) => {
       const updated = await db.astrologer_presence.upsert({

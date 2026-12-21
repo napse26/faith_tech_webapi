@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.presenceRepository = exports.PresenceRepository = void 0;
 const client_1 = require("@prisma/client");
 const database_1 = require("../../../config/database");
+const db_clock_1 = require("../../../common/utils/db-clock");
 class PresenceRepository {
     /**
      * Resolves an astrologer record from user_id.
@@ -240,11 +241,11 @@ class PresenceRepository {
      * and writes an audit entry to astrologer_presence_logs ONLY when status changed or forceLog is true.
      */
     async persistPresenceTransition(params) {
-        const now = new Date();
-        const isOnline = params.newStatus !== 'OFFLINE';
+        const now = await (0, db_clock_1.getDbNow)();
         const isBusy = params.newStatus === 'BUSY' ||
             params.newStatus === 'ON_CHAT' ||
             params.newStatus === 'ON_CALL';
+        const isOnline = params.newStatus === 'ONLINE' || isBusy;
         const run = async (db) => {
             const updated = await db.astrologer_presence.upsert({
                 where: { astrologer_id: params.astrologerId },

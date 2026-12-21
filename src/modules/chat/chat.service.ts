@@ -6,10 +6,12 @@ import {
   CreateChatRequestDto,
   SendChatMessageDto,
   CreateAttachmentUploadDto,
+  AdminRefundChatSessionDto,
   ChatSessionFilter,
   ChatMessageFilter,
   CustomerBasicProfileSnapshot
 } from './chat.types';
+import { validateAttachmentUpload } from './chat-attachment.validator';
 import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
@@ -953,9 +955,11 @@ export class ChatService {
   }
 
   /**
-   * 8c. Mark all messages from the other participant as read & broadcast receipt
+   * 8c. Mark messages from the other participant as read & broadcast receipt.
+   * REC-004: Monotonic read-cursor guard — if `lastReadMessageId` points to an already-read
+   * or older message than the highest read peer message, safely ignore without regressing state.
    */
-  async markMessagesRead(userId: bigint, sessionId: string) {
+  async markMessagesRead(userId: bigint, sessionId: string, lastReadMessageId?: string) {
     const session = await prisma.chat_sessions.findUnique({
       where: { chat_session_id: sessionId },
       include: { astrologers: true }
@@ -969,12 +973,61 @@ export class ChatService {
       throw new ForbiddenError('You are not a participant in this chat session', 'FORBIDDEN');
     }
 
-    const now = new Date();
+    const now = await getDbNow();
+    let sentAtCutoff: Date | undefined;
+
+    if (lastReadMessageId) {
+      const targetMsg = await prisma.chat_messages.findFirst({
+        where: {
+          chat_message_id: lastReadMessageId,
+          chat_session_id: sessionId
+        },
+        select: { chat_message_id: true, sent_at: true, is_read: true, sender_user_id: true }
+      });
+
+      if (!targetMsg) {
+        return {
+          chat_session_id: sessionId,
+          updatedCount: 0,
+          ignored: true,
+          reason: 'CURSOR_MESSAGE_NOT_FOUND',
+          readAt: now.toISOString()
+        };
+      }
+
+      const latestReadPeerMsg = await prisma.chat_messages.findFirst({
+        where: {
+          chat_session_id: sessionId,
+          sender_user_id: { not: userId },
+          is_read: true
+        },
+        orderBy: [{ sent_at: 'desc' }, { chat_message_id: 'desc' }],
+        select: { chat_message_id: true, sent_at: true }
+      });
+
+      if (
+        latestReadPeerMsg &&
+        targetMsg.sent_at.getTime() <= latestReadPeerMsg.sent_at.getTime()
+      ) {
+        // Backward or already-covered read cursor -> ignore monotonically
+        return {
+          chat_session_id: sessionId,
+          updatedCount: 0,
+          ignored: true,
+          reason: 'BACKWARD_CURSOR_IGNORED',
+          readAt: now.toISOString()
+        };
+      }
+
+      sentAtCutoff = targetMsg.sent_at;
+    }
+
     const result = await prisma.chat_messages.updateMany({
       where: {
         chat_session_id: sessionId,
         sender_user_id: { not: userId },
-        is_read: false
+        is_read: false,
+        ...(sentAtCutoff ? { sent_at: { lte: sentAtCutoff } } : {})
       },
       data: { is_read: true }
     });
@@ -986,6 +1039,7 @@ export class ChatService {
         chat_session_id: sessionId,
         readByUserId: userId.toString(),
         readerId: userId.toString(),
+        lastReadMessageId: lastReadMessageId ?? null,
         readAt: now.toISOString()
       };
       io.to(`chat:${sessionId}`).emit('chat:messages:read', readPayload);
@@ -995,15 +1049,41 @@ export class ChatService {
     return {
       chat_session_id: sessionId,
       updatedCount: result.count,
+      ignored: false,
       readAt: now.toISOString()
     };
   }
 
   /**
-   * 8d. Authoritative reconnect / recovery snapshot (TDD Section 11 & 15.1)
+   * 8d. Authoritative reconnect / recovery snapshot (TDD Section 11 & 15.1, NET-007)
    */
   async reconnectSession(userId: bigint, sessionId: string) {
-    const details = await this.getSessionDetails(userId, sessionId);
+    let details = await this.getSessionDetails(userId, sessionId);
+    const dbNow = await getDbNow();
+
+    // NET-007: If reconnecting to a PENDING session past its grace/expiry deadline, finalize to EXPIRED
+    if (
+      details.status === 'PENDING' &&
+      details.expires_at &&
+      new Date(details.expires_at).getTime() <= dbNow.getTime()
+    ) {
+      await prisma.chat_sessions.updateMany({
+        where: {
+          chat_session_id: sessionId,
+          status: 'PENDING',
+          expires_at: { lte: dbNow }
+        },
+        data: {
+          status: 'EXPIRED',
+          billing_status: 'NOT_STARTED',
+          end_reason: 'ASTROLOGER_TIMEOUT',
+          ended_at: dbNow,
+          updated_at: dbNow
+        }
+      });
+      details = await this.getSessionDetails(userId, sessionId);
+    }
+
     const [latestMsg, unreadCount] = await Promise.all([
       prisma.chat_messages.findFirst({
         where: { chat_session_id: sessionId },
@@ -1026,7 +1106,7 @@ export class ChatService {
       last_message_id: latestMsg?.chat_message_id ?? null,
       last_message_sent_at: latestMsg?.sent_at?.toISOString() ?? null,
       unread_count: unreadCount,
-      server_time: (await getDbNow()).toISOString()
+      server_time: dbNow.toISOString()
     };
   }
 
@@ -1266,6 +1346,166 @@ export class ChatService {
   }
 
   /**
+   * BILL-012 / ADM-003 / ADM-004: Admin issues an idempotent refund/adjustment for a chat session.
+   * - Requires SUPER_ADMIN, ADMIN, or FINANCE_ADMIN role.
+   * - Original debit ledger entries remain immutable; creates a separate CHAT_REFUND credit entry.
+   * - Duplicate calls with the same idempotencyKey produce strictly ONE refund.
+   */
+  async adminRefundSession(
+    adminUserId: bigint,
+    adminRoles: string[],
+    sessionId: string,
+    dto: AdminRefundChatSessionDto
+  ) {
+    const normalizedRoles = (adminRoles || []).map((r) => String(r).toUpperCase());
+    const canRefund = normalizedRoles.some((r) =>
+      ['SUPER_ADMIN', 'ADMIN', 'FINANCE_ADMIN'].includes(r)
+    );
+    if (!canRefund) {
+      throw new ForbiddenError(
+        'Insufficient permissions to issue chat consultation refunds.',
+        'INSUFFICIENT_PERMISSIONS'
+      );
+    }
+
+    const cleanReason = (dto.reason || '').trim();
+    if (cleanReason.length < 5) {
+      throw new BadRequestError(
+        'A clear audit reason (minimum 5 characters) is required for chat refunds.',
+        'AUDIT_REASON_REQUIRED'
+      );
+    }
+
+    const session = await prisma.chat_sessions.findUnique({
+      where: { chat_session_id: sessionId }
+    });
+    if (!session) {
+      throw new NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
+    }
+
+    const grossAmount = Number(session.gross_amount ?? 0);
+    const refundAmount = Math.round(Number(dto.amount) * 100) / 100;
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      throw new BadRequestError('Refund amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+    if (refundAmount > grossAmount) {
+      throw new BadRequestError(
+        `Refund amount (₹${refundAmount.toFixed(2)}) cannot exceed session gross amount (₹${grossAmount.toFixed(2)}).`,
+        'REFUND_EXCEEDS_GROSS'
+      );
+    }
+
+    const keyPart = (dto.idempotencyKey || `default_${refundAmount.toFixed(2)}`).trim();
+    const idempotencyKey = `chat:refund:${sessionId}:${keyPart}`;
+    const referenceNo = `CHAT_REF_${sessionId.substring(0, 8).toUpperCase()}`;
+
+    const creditResult = await walletService.credit({
+      userId: session.customer_user_id,
+      amount: refundAmount,
+      transactionType: 'CHAT_REFUND',
+      referenceNo,
+      referenceType: 'CHAT_SESSION',
+      referenceId: sessionId,
+      idempotencyKey,
+      remarks: `Admin chat refund (${cleanReason})`
+    });
+
+    // Only log audit event on first execution (not on idempotent replay)
+    if (!creditResult.duplicate) {
+      await prisma.chat_session_events.create({
+        data: {
+          chat_session_id: sessionId,
+          actor_user_id: adminUserId,
+          event_type: 'ADMIN_REFUND_ISSUED',
+          payload: {
+            refundAmount,
+            reason: cleanReason,
+            idempotencyKey,
+            walletTransactionId: creditResult.transactionId,
+            refundedAt: (await getDbNow()).toISOString()
+          }
+        }
+      });
+    }
+
+    return {
+      chat_session_id: sessionId,
+      refund_amount: refundAmount,
+      wallet_transaction_id: creditResult.transactionId,
+      idempotent_replay: Boolean(creditResult.duplicate),
+      reason: cleanReason
+    };
+  }
+
+  /**
+   * CHAT-017: Safe termination policy when an admin suspends/disables an astrologer.
+   * - Cancels/rejects any PENDING requests with ₹0 charge & notifies customers.
+   * - Gracefully settles & force-ends any ACTIVE chat sessions with reason ASTROLOGER_SUSPENDED.
+   */
+  async handleAstrologerSuspended(astrologerId: bigint, adminUserId: bigint, reason?: string) {
+    const now = await getDbNow();
+    const cleanReason = reason?.trim() || 'ASTROLOGER_SUSPENDED';
+
+    const openSessions = await prisma.chat_sessions.findMany({
+      where: {
+        astrologer_id: astrologerId,
+        status: { in: ['PENDING', 'ACTIVE'] }
+      },
+      select: {
+        chat_session_id: true,
+        customer_user_id: true,
+        status: true
+      }
+    });
+
+    const io = getSocketIO();
+    let rejectedPending = 0;
+    let endedActive = 0;
+
+    for (const s of openSessions) {
+      if (s.status === 'PENDING') {
+        const res = await prisma.chat_sessions.updateMany({
+          where: { chat_session_id: s.chat_session_id, status: 'PENDING' },
+          data: {
+            status: 'REJECTED',
+            billing_status: 'NOT_STARTED',
+            end_reason: 'ASTROLOGER_SUSPENDED',
+            ended_at: now,
+            ended_by_user_id: adminUserId,
+            updated_at: now
+          }
+        });
+        if (res.count > 0) {
+          rejectedPending += 1;
+          await prisma.chat_session_events.create({
+            data: {
+              chat_session_id: s.chat_session_id,
+              actor_user_id: adminUserId,
+              event_type: 'REQUEST_REJECTED',
+              payload: { reason: cleanReason, trigger: 'ASTROLOGER_SUSPENDED' }
+            }
+          });
+          if (io) {
+            io.to(`user:${s.customer_user_id}`).emit('chat:request:rejected', {
+              chat_session_id: s.chat_session_id,
+              reason: 'Astrologer is no longer available. No charges were applied.'
+            });
+          }
+        }
+      } else if (s.status === 'ACTIVE') {
+        await this.adminForceEndSession(adminUserId, s.chat_session_id, 'ASTROLOGER_SUSPENDED');
+        endedActive += 1;
+      }
+    }
+
+    return {
+      astrologer_id: Number(astrologerId),
+      rejected_pending: rejectedPending,
+      ended_active: endedActive
+    };
+  }
+
+  /**
    * 9. Send a message (REST fallback)
    */
   async sendMessage(senderUserId: bigint, sessionId: string, dto: SendChatMessageDto) {
@@ -1463,7 +1703,10 @@ export class ChatService {
       throw new ForbiddenError('You are not a participant in this chat session', 'FORBIDDEN');
     }
 
-    const storageKey = `chat/${sessionId}/${Date.now()}_${dto.filename}`;
+    // ATT-002 / ATT-003 / ATT-004 / ATT-005: Strict MIME allowlist, size, extension, magic-byte & malware validation
+    const { sanitizedFilename } = validateAttachmentUpload(dto);
+
+    const storageKey = `chat/${sessionId}/${Date.now()}_${sanitizedFilename}`;
 
     const attachment = await prisma.chat_attachments.create({
       data: {
@@ -1471,8 +1714,8 @@ export class ChatService {
         uploaded_by_user_id: userId,
         storage_provider: 'LOCAL',
         storage_key: storageKey,
-        original_filename: dto.filename,
-        mime_type: dto.mimeType,
+        original_filename: sanitizedFilename,
+        mime_type: dto.mimeType.trim().toLowerCase(),
         file_size_bytes: BigInt(dto.sizeBytes),
         media_type: dto.mediaType,
         duration_seconds: dto.durationSeconds,

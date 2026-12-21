@@ -56,6 +56,14 @@ async function initSocketIO(httpServer) {
                     ? socket.handshake.headers.authorization.substring(7)
                     : null);
             if (!token) {
+                // Allow read-only public presence observers (Homepage / Listing / Detail for guest users)
+                // Strictly no userId/astrologerId is assigned, so all chat/astrologer/admin events remain blocked.
+                if (socket.handshake.auth?.mode === 'public-presence') {
+                    socket.isPublicObserver = true;
+                    socket.userRole = 'GUEST';
+                    socket.userRoles = ['GUEST'];
+                    return next();
+                }
                 return next(new Error('Authentication token required'));
             }
             const payload = session_service_1.sessionService.verifyAccessToken(token);
@@ -317,7 +325,7 @@ async function initSocketIO(httpServer) {
                 return;
             }
             try {
-                const res = await chat_service_1.chatService.markMessagesRead(socket.userId, data.sessionId);
+                const res = await chat_service_1.chatService.markMessagesRead(socket.userId, data.sessionId, data.lastReadMessageId);
                 ack?.({ ok: true, updatedCount: res.updatedCount, readAt: res.readAt });
             }
             catch (err) {

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.endChatSessionSchema = exports.rejectChatRequestSchema = exports.createAttachmentUploadSchema = exports.sendChatMessageSchema = exports.createChatRequestSchema = void 0;
+exports.endChatSessionSchema = exports.rejectChatRequestSchema = exports.adminRefundChatSessionSchema = exports.createAttachmentUploadSchema = exports.sendChatMessageSchema = exports.createChatRequestSchema = void 0;
 const zod_1 = require("zod");
 exports.createChatRequestSchema = zod_1.z.object({
     astrologerId: zod_1.z.coerce.number().int().positive('Valid astrologerId is required'),
@@ -25,9 +25,16 @@ exports.sendChatMessageSchema = zod_1.z.object({
 exports.createAttachmentUploadSchema = zod_1.z.object({
     filename: zod_1.z.string().min(1).max(255),
     mimeType: zod_1.z.string().min(1).max(150),
-    sizeBytes: zod_1.z.number().int().positive().max(52428800, 'Maximum file size is 50MB'),
+    sizeBytes: zod_1.z.number().int().positive().max(15728640, 'Maximum file size is 15MB'),
     mediaType: zod_1.z.enum(['IMAGE', 'FILE', 'VOICE']),
-    durationSeconds: zod_1.z.number().int().positive().max(600).optional()
+    durationSeconds: zod_1.z.number().int().positive().max(600).optional(),
+    headerBase64: zod_1.z.string().max(4096).optional(),
+    magicBytesHex: zod_1.z.string().max(2048).optional()
+});
+exports.adminRefundChatSessionSchema = zod_1.z.object({
+    amount: zod_1.z.coerce.number().positive('Refund amount must be greater than 0'),
+    reason: zod_1.z.string().trim().min(5, 'Audit reason (min 5 characters) is required').max(500),
+    idempotencyKey: zod_1.z.string().trim().min(4).max(120).optional()
 });
 exports.rejectChatRequestSchema = zod_1.z.object({
     reason: zod_1.z.string().max(200).optional()

@@ -11,6 +11,7 @@ export interface PresenceAwareSocket extends Socket {
   userRole?: string;
   userRoles?: string[];
   deviceId?: string;
+  isPublicObserver?: boolean;
 }
 
 // Short reconnect grace timers per astrologer so brief transport drops never flicker Online <-> Offline
