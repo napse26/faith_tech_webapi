@@ -17,6 +17,10 @@ const audit_service_1 = require("../audit/audit.service");
 const astrologer_auth_repository_1 = require("./astrologer-auth.repository");
 const astrologer_eligibility_1 = require("./astrologer-eligibility");
 const astrologer_auth_types_1 = require("./astrologer-auth.types");
+const ASTROLOGER_AUTH_TX_OPTIONS = {
+    maxWait: 10000,
+    timeout: 20000,
+};
 function generateApplicationToken() {
     const num = crypto_1.default.randomInt(100000, 1000000);
     return `#AP-${num}`;
@@ -220,71 +224,73 @@ class AstrologerAuthService {
         const otpHash = this.formatSaltedOtpHash(rawOtp);
         const expiresAt = new Date(Date.now() + expirySeconds * 1000);
         const { user, astro, isNewRegistration } = await database_1.prisma.$transaction(async (tx) => {
-            let existingUser = await astrologer_auth_repository_1.astrologerAuthRepository.findUserByMobileCandidates(phone.candidates, tx);
+            const existingUser = await astrologer_auth_repository_1.astrologerAuthRepository.findUserForRegistration(phone.candidates, tx);
+            let userRecord;
+            let hasAstroRole = false;
+            let astroRecord = null;
             if (existingUser) {
                 (0, astrologer_eligibility_1.assertAccountCanAuthenticate)({
                     userStatus: existingUser.status,
                     onboardingStatus: existingUser.astrologers_astrologers_user_idTousers?.onboarding_status,
                 });
+                userRecord = existingUser;
+                hasAstroRole = existingUser.user_roles.some((ur) => ur.role_id === 2);
+                astroRecord = existingUser.astrologers_astrologers_user_idTousers;
+                if (input.email && !existingUser.email) {
+                    await tx.users.update({
+                        where: { user_id: existingUser.user_id },
+                        data: { email: input.email },
+                    });
+                }
             }
             else {
-                existingUser = await tx.users.create({
+                userRecord = await tx.users.create({
                     data: {
                         mobile_no: phone.e164,
                         country_code: phone.countryCode,
                         full_name: input.fullName || input.displayName || null,
+                        email: input.email || null,
                         is_mobile_verified: false,
                         status: 'ACTIVE',
                         is_active: true,
                     },
-                    include: {
-                        user_roles: {
-                            orderBy: { user_role_id: 'asc' },
-                            include: { roles: true },
-                        },
-                        astrologers_astrologers_user_idTousers: {
-                            include: {
-                                astrologer_interviews: {
-                                    orderBy: { created_at: 'desc' },
-                                    take: 1,
-                                },
-                            },
-                        },
+                    select: {
+                        user_id: true,
+                        full_name: true,
+                        status: true,
+                        is_active: true,
                     },
                 });
             }
             // Ensure ASTROLOGER role (role_id = 2) is linked without removing existing roles (e.g. CUSTOMER)
-            const hasAstroRole = existingUser.user_roles.some((ur) => ur.role_id === 2);
             if (!hasAstroRole) {
                 await tx.user_roles.create({
                     data: {
-                        user_id: existingUser.user_id,
+                        user_id: userRecord.user_id,
                         role_id: 2,
                     },
                 });
             }
             // Reuse existing astrologer profile if present, or create initial DRAFT profile
-            let astroRecord = existingUser.astrologers_astrologers_user_idTousers;
             let createdNewProfile = false;
             if (!astroRecord) {
                 createdNewProfile = true;
                 const appToken = generateApplicationToken();
                 const created = await tx.astrologers.create({
                     data: {
-                        user_id: existingUser.user_id,
-                        display_name: input.displayName || input.fullName || existingUser.full_name || 'Astrologer',
-                        legal_name: input.fullName || existingUser.full_name || null,
+                        user_id: userRecord.user_id,
+                        display_name: input.displayName || input.fullName || userRecord.full_name || 'Astrologer',
+                        legal_name: input.fullName || userRecord.full_name || null,
                         onboarding_status: 'DRAFT',
                         draft_step: 1,
                         application_token: appToken,
                         is_verified: false,
                         is_online: false,
                     },
-                    include: {
-                        astrologer_interviews: {
-                            orderBy: { created_at: 'desc' },
-                            take: 1,
-                        },
+                    select: {
+                        astrologer_id: true,
+                        onboarding_status: true,
+                        application_token: true,
                     },
                 });
                 await tx.astrologer_status_history.create({
@@ -292,7 +298,7 @@ class AstrologerAuthService {
                         astrologer_id: created.astrologer_id,
                         from_status: null,
                         to_status: 'DRAFT',
-                        actor_id: existingUser.user_id,
+                        actor_id: userRecord.user_id,
                         actor_role: 'ASTROLOGER',
                         reason: 'Astrologer registered and initial DRAFT application created',
                     },
@@ -304,15 +310,16 @@ class AstrologerAuthService {
                 astroRecord = await tx.astrologers.update({
                     where: { astrologer_id: astroRecord.astrologer_id },
                     data: { application_token: generateApplicationToken() },
-                    include: {
-                        astrologer_interviews: {
-                            orderBy: { created_at: 'desc' },
-                            take: 1,
-                        },
+                    select: {
+                        astrologer_id: true,
+                        onboarding_status: true,
+                        application_token: true,
                     },
                 });
             }
-            await astrologer_auth_repository_1.astrologerAuthRepository.revokeActiveOtps(astroRecord.astrologer_id, tx);
+            if (!createdNewProfile) {
+                await astrologer_auth_repository_1.astrologerAuthRepository.revokeActiveOtps(astroRecord.astrologer_id, tx);
+            }
             await astrologer_auth_repository_1.astrologerAuthRepository.createOtp({
                 astrologerId: astroRecord.astrologer_id,
                 mobileNumber: phone.e164,
@@ -324,11 +331,11 @@ class AstrologerAuthService {
                 fcmToken: input.fcmToken,
             }, tx);
             return {
-                user: existingUser,
+                user: userRecord,
                 astro: astroRecord,
                 isNewRegistration: createdNewProfile,
             };
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
         try {
             await this.smsProvider.sendOtp(phone.e164, rawOtp, `Your DharmaDarshan Astrologer verification OTP is ${rawOtp}. Valid for ${Math.ceil(expirySeconds / 60)} minutes. Do not share this code.`);
             await audit_service_1.auditService.log({
@@ -428,7 +435,7 @@ class AstrologerAuthService {
                 deviceType: input.deviceType,
                 fcmToken: input.fcmToken,
             }, tx);
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
         try {
             await this.smsProvider.sendOtp(phone.e164, rawOtp, `Your DharmaDarshan Astrologer login OTP is ${rawOtp}. Valid for ${Math.ceil(expirySeconds / 60)} minutes. Do not share this code.`);
             await audit_service_1.auditService.log({
@@ -589,7 +596,7 @@ class AstrologerAuthService {
                 status: 'SUCCESS',
             }, tx);
             return createdSession;
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
         const authContext = this.buildAuthContextPayload(astro);
         const accessToken = this.generateAccessToken(user.user_id, astro.astrologer_id, session.id, authContext.user.roles);
         return {
@@ -648,7 +655,7 @@ class AstrologerAuthService {
                 deviceType: input.deviceType || latestOtp?.device_type || undefined,
                 fcmToken: input.fcmToken || latestOtp?.fcm_token || undefined,
             }, tx);
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
         try {
             await this.smsProvider.sendOtp(phone.e164, rawOtp, `Your new DharmaDarshan Astrologer login OTP is ${rawOtp}. Valid for ${Math.ceil(expirySeconds / 60)} minutes.`);
             await audit_service_1.auditService.log({
@@ -743,7 +750,7 @@ class AstrologerAuthService {
                 deviceId: current.device_id || undefined,
                 status: 'SUCCESS',
             }, tx);
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
         const authContext = this.buildAuthContextPayload(astro);
         const newAccessToken = this.generateAccessToken(user.user_id, astro.astrologer_id, session.id, authContext.user.roles);
         return {
@@ -774,7 +781,7 @@ class AstrologerAuthService {
                 ipAddress: meta.ipAddress,
                 status: 'SUCCESS',
             }, tx);
-        });
+        }, ASTROLOGER_AUTH_TX_OPTIONS);
     }
     /**
      * G. GET /api/v1/astrologer/auth/me

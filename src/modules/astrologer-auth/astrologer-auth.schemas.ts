@@ -23,6 +23,7 @@ export const astrologerRegisterSchema = z.object({
   countryCode: countryCodeField,
   fullName: z.string().trim().min(1).max(200).optional(),
   displayName: z.string().trim().min(1).max(200).optional(),
+  email: z.string().trim().email('Invalid email address').max(100).optional(),
   deviceId: z.string().trim().min(1).max(255).optional(),
   deviceType: deviceTypeField,
   fcmToken: z.string().trim().min(1).max(512).optional(),

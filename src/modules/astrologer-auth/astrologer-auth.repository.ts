@@ -31,6 +31,37 @@ export class AstrologerAuthRepository {
   }
 
   /**
+   * Lightweight lookup for registration to avoid unnecessary nested joins inside the transaction.
+   */
+  async findUserForRegistration(
+    mobileCandidates: string[],
+    tx: Prisma.TransactionClient = prisma
+  ) {
+    return tx.users.findFirst({
+      where: {
+        mobile_no: { in: mobileCandidates },
+      },
+      select: {
+        user_id: true,
+        full_name: true,
+        email: true,
+        status: true,
+        is_active: true,
+        user_roles: {
+          select: { role_id: true },
+        },
+        astrologers_astrologers_user_idTousers: {
+          select: {
+            astrologer_id: true,
+            onboarding_status: true,
+            application_token: true,
+          },
+        },
+      },
+    });
+  }
+
+  /**
    * Finds an astrologer record (with linked user, roles & latest interview) by candidate mobile number formats.
    * Strictly queries via astrologers table so customer-only users can never match login directly.
    */

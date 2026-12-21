@@ -156,6 +156,7 @@ export interface AstrologerRegisterInput {
   countryCode: string;
   fullName?: string;
   displayName?: string;
+  email?: string;
   deviceId?: string;
   deviceType?: string;
   fcmToken?: string;

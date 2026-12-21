@@ -22,6 +22,7 @@ exports.astrologerRegisterSchema = zod_1.z.object({
     countryCode: countryCodeField,
     fullName: zod_1.z.string().trim().min(1).max(200).optional(),
     displayName: zod_1.z.string().trim().min(1).max(200).optional(),
+    email: zod_1.z.string().trim().email('Invalid email address').max(100).optional(),
     deviceId: zod_1.z.string().trim().min(1).max(255).optional(),
     deviceType: deviceTypeField,
     fcmToken: zod_1.z.string().trim().min(1).max(512).optional(),
