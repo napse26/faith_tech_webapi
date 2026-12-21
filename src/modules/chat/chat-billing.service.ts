@@ -44,32 +44,35 @@ export class ChatBillingService {
 
     const now = await getDbNow();
 
-    // Record billing entry
-    await prisma.chat_billing_entries.create({
-      data: {
-        chat_session_id: session.chat_session_id,
-        minute_number: minuteNumber,
-        amount: rate,
-        wallet_transaction_id: BigInt(debitResult.transactionId),
-        status: 'CHARGED',
-        idempotency_key: idempotencyKey,
-        billed_at: now
-      }
-    });
+    // Record billing entry & anchor billing_started_at strictly AFTER minute-1 debit succeeds
+    // so customers are never billed for pre-activation DB latency.
+    await Promise.all([
+      prisma.chat_billing_entries.create({
+        data: {
+          chat_session_id: session.chat_session_id,
+          minute_number: minuteNumber,
+          amount: rate,
+          wallet_transaction_id: BigInt(debitResult.transactionId),
+          status: 'CHARGED',
+          idempotency_key: idempotencyKey,
+          billed_at: now
+        }
+      }),
+      prisma.chat_sessions.update({
+        where: { chat_session_id: session.chat_session_id },
+        data: {
+          billing_started_at: now,
+          last_billed_minute: 1,
+          billable_minutes: 1,
+          gross_amount: rate,
+          billing_status: 'RUNNING',
+          updated_at: now
+        }
+      })
+    ]);
 
-    // Update session state
-    await prisma.chat_sessions.update({
-      where: { chat_session_id: session.chat_session_id },
-      data: {
-        last_billed_minute: 1,
-        billable_minutes: 1,
-        gross_amount: rate,
-        billing_status: 'RUNNING',
-        updated_at: now
-      }
-    });
-
-    logger.info({ sessionId, rate }, 'Started billing minute 1 successfully');
+    logger.info({ sessionId, rate, billingStartedAt: now.toISOString() }, 'Started billing minute 1 successfully');
+    return { billing_started_at: now };
   }
 
   /**
@@ -183,7 +186,13 @@ export class ChatBillingService {
 
         remainingAfter = Math.max(0, Math.round((walletBalance.available_balance - rate) * 100) / 100);
         lowBalanceWarning = remainingAfter < rate * 2;
-      } catch (err) {
+      } catch (err: any) {
+        // Concurrent worker duplicate key on idempotency_key -> already billed cleanly, NEVER kill active chat!
+        if (err?.code === 'P2002') {
+          logger.info({ sessionId, nextMinute }, 'Billing minute already recorded concurrently (idempotent skip)');
+          currentBilledMinute = Math.max(currentBilledMinute, nextMinute);
+          continue;
+        }
         logger.error({ err, sessionId, nextMinute }, 'Failed to debit next minute, stopping chat');
         const settled = await this.settleSession(sessionId, 'BILLING_FAILURE');
         return {

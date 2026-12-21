@@ -430,12 +430,13 @@ export class ChatService {
    * 3. Astrologer manually accepts a pending chat request
    */
   async acceptChat(astrologerUserId: bigint, sessionId: string) {
-    const astro = await this.getAstrologerByUserId(astrologerUserId);
-    const now = await getDbNow();
-
-    const session = await prisma.chat_sessions.findUnique({
-      where: { chat_session_id: sessionId }
-    });
+    const [astro, now, session] = await Promise.all([
+      this.getAstrologerByUserId(astrologerUserId),
+      getDbNow(),
+      prisma.chat_sessions.findUnique({
+        where: { chat_session_id: sessionId }
+      })
+    ]);
 
     if (!session) {
       throw new NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
@@ -510,9 +511,19 @@ export class ChatService {
       return activeSession;
     });
 
-    // Debit first minute upfront ONLY now that chat is ACTIVE; safely rollback if debit fails
+    // Debit first minute upfront ONLY now that chat is ACTIVE; safely rollback if debit fails.
+    // Load customer profile in parallel to minimize total acceptChat latency.
+    let billingStartedAt = now;
+    let customerProfile: CustomerBasicProfileSnapshot;
     try {
-      await chatBillingService.startBilling(sessionId);
+      const [billingRes, resolvedProfile] = await Promise.all([
+        chatBillingService.startBilling(sessionId),
+        this.getCustomerBasicProfile(session.customer_user_id)
+      ]);
+      if (billingRes?.billing_started_at) {
+        billingStartedAt = billingRes.billing_started_at;
+      }
+      customerProfile = resolvedProfile;
     } catch (billingErr: any) {
       logger.error({ err: billingErr?.message, sessionId }, 'Minute 1 billing failed during acceptChat; rolling back session');
       await prisma.$transaction(async (tx) => {
@@ -544,23 +555,29 @@ export class ChatService {
       );
     }
 
-    // Synchronize real-time presence to ON_CHAT & broadcast
-    await presenceService.onConsultationStarted({
-      astrologerId: astro.astrologer_id,
-      consultationId: sessionId,
-      consultationType: 'CHAT'
-    });
-
     // Requirement #1: Automatically persist Customer Basic Profile (Name, DOB, Gender, Birth Place)
-    // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent).
-    const customerProfile = await this.getCustomerBasicProfile(session.customer_user_id);
+    // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent),
+    // while synchronizing real-time presence to ON_CHAT in parallel (non-fatal).
     const introClientMessageId = `profile-intro:${sessionId}`;
-    let introMessage = await prisma.chat_messages.findFirst({
-      where: {
-        chat_session_id: sessionId,
-        client_message_id: introClientMessageId
-      }
-    });
+    const [existingIntro] = await Promise.all([
+      prisma.chat_messages.findFirst({
+        where: {
+          chat_session_id: sessionId,
+          client_message_id: introClientMessageId
+        }
+      }),
+      presenceService
+        .onConsultationStarted({
+          astrologerId: astro.astrologer_id,
+          consultationId: sessionId,
+          consultationType: 'CHAT'
+        })
+        .catch((presErr: any) => {
+          logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence on chat accept');
+        })
+    ]);
+
+    let introMessage = existingIntro;
     if (!introMessage) {
       introMessage = await prisma.chat_messages.create({
         data: {
@@ -569,7 +586,7 @@ export class ChatService {
           message_type: 'PROFILE_CARD',
           message_text: this.buildCustomerProfileIntroText(customerProfile),
           client_message_id: introClientMessageId,
-          sent_at: now
+          sent_at: billingStartedAt
         }
       });
     }
@@ -597,8 +614,8 @@ export class ChatService {
         astrologer_name: astro.display_name,
         customer_user_id: Number(session.customer_user_id),
         customer_profile: customerProfile,
-        billing_started_at: now.toISOString(),
-        server_time: now.toISOString(),
+        billing_started_at: billingStartedAt.toISOString(),
+        server_time: billingStartedAt.toISOString(),
         rate_per_minute: rate,
         first_message: formattedIntroMessage,
         profile_message: formattedIntroMessage
@@ -615,7 +632,7 @@ export class ChatService {
       chat_session_id: updated.chat_session_id,
       status: updated.status,
       accepted_at: updated.accepted_at,
-      billing_started_at: updated.billing_started_at,
+      billing_started_at: billingStartedAt,
       rate_per_minute: Number(updated.rate_per_minute),
       customer_profile: customerProfile,
       first_message: formattedIntroMessage

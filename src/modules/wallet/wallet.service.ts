@@ -437,14 +437,30 @@ export class WalletService {
     const wallet = await this.getOrCreateWallet(userId);
 
     const result = await prisma.$transaction(async (tx) => {
-      // Re-fetch current balances
-      const currentWallet = await tx.wallets.findUniqueOrThrow({
-        where: { wallet_id: wallet.wallet_id }
-      });
+      // Re-check idempotency atomically inside transaction to prevent concurrent double-debit
+      if (idempotencyKey) {
+        const txIdem = await tx.wallet_idempotency_records.findUnique({
+          where: {
+            user_id_idempotency_key: {
+              user_id: userId,
+              idempotency_key: idempotencyKey
+            }
+          }
+        });
+        if (txIdem && txIdem.status === 'SUCCEEDED' && txIdem.response_json) {
+          return { ...(txIdem.response_json as unknown as WalletMutationResult), duplicate: true };
+        }
+      }
 
-      const accounts = await tx.wallet_accounts.findMany({
-        where: { wallet_id: wallet.wallet_id }
-      });
+      // Re-fetch current balances in parallel
+      const [currentWallet, accounts] = await Promise.all([
+        tx.wallets.findUniqueOrThrow({
+          where: { wallet_id: wallet.wallet_id }
+        }),
+        tx.wallet_accounts.findMany({
+          where: { wallet_id: wallet.wallet_id }
+        })
+      ]);
 
       const promoAcc = accounts.find(a => a.account_type === 'PROMOTIONAL');
       const refundAcc = accounts.find(a => a.account_type === 'REFUND');
@@ -490,64 +506,52 @@ export class WalletService {
         remainingToDeduct = 0;
       }
 
-      // Apply sub-account deductions
-      for (const alloc of allocations) {
-        if (alloc.accountId) {
-          await tx.wallet_accounts.update({
-            where: { account_id: alloc.accountId },
-            data: {
-              balance: { decrement: alloc.amount },
-              updated_at: new Date()
-            }
-          });
-        }
-      }
-
       const balanceBefore = Number(currentWallet.balance ?? 0);
       const balanceAfter = Number((balanceBefore - amount).toFixed(2));
+      const now = new Date();
 
-      // Update primary wallet
-      await tx.wallets.update({
-        where: { wallet_id: wallet.wallet_id },
-        data: { balance: balanceAfter, updated_at: new Date() }
-      });
+      // Apply sub-account deductions, wallet balance, user mirror, and transaction record in parallel
+      const accountUpdates = allocations
+        .filter((alloc) => Boolean(alloc.accountId))
+        .map((alloc) =>
+          tx.wallet_accounts.update({
+            where: { account_id: alloc.accountId! },
+            data: {
+              balance: { decrement: alloc.amount },
+              updated_at: now
+            }
+          })
+        );
 
-      // Update user mirror
-      await tx.users.update({
-        where: { user_id: userId },
-        data: { wallet_balance: balanceAfter }
-      });
-
-      // Insert transaction record
-      const txn = await tx.wallet_transactions.create({
-        data: {
-          wallet_id: wallet.wallet_id,
-          transaction_type: transactionType,
-          amount,
-          reference_no: referenceNo,
-          reference_type: referenceType,
-          reference_id: referenceId,
-          idempotency_key: idempotencyKey,
-          status: 'SUCCESS',
-          currency: 'INR',
-          balance_before: balanceBefore,
-          balance_after: balanceAfter,
-          remarks: remarks || `Wallet debit of ₹${amount}`
-        }
-      });
-
-      // Insert allocation records
-      for (const alloc of allocations) {
-        await tx.wallet_transaction_allocations.create({
+      const [txn] = await Promise.all([
+        tx.wallet_transactions.create({
           data: {
-            wallet_transaction_id: txn.wallet_transaction_id,
-            account_type: alloc.accountType,
-            amount: alloc.amount
+            wallet_id: wallet.wallet_id,
+            transaction_type: transactionType,
+            amount,
+            reference_no: referenceNo,
+            reference_type: referenceType,
+            reference_id: referenceId,
+            idempotency_key: idempotencyKey,
+            status: 'SUCCESS',
+            currency: 'INR',
+            balance_before: balanceBefore,
+            balance_after: balanceAfter,
+            remarks: remarks || `Wallet debit of ₹${amount}`
           }
-        });
-      }
+        }),
+        tx.wallets.update({
+          where: { wallet_id: wallet.wallet_id },
+          data: { balance: balanceAfter, updated_at: now }
+        }),
+        tx.users.update({
+          where: { user_id: userId },
+          data: { wallet_balance: balanceAfter }
+        }),
+        ...accountUpdates
+      ]);
 
-      // Record double-entry balanced ledger entries
+      // Record double-entry balanced ledger entries, allocations, and idempotency record in parallel
       const journalId = `JRN_DB_${txn.wallet_transaction_id}_${Date.now()}`;
       const journalEntries: any[] = [];
 
@@ -574,13 +578,6 @@ export class WalletService {
         narration: `Payable allocated for service transaction ${referenceNo || txn.wallet_transaction_id}`
       });
 
-      await walletLedgerService.recordJournal(tx, {
-        walletId: wallet.wallet_id,
-        walletTransactionId: txn.wallet_transaction_id,
-        journalId,
-        entries: journalEntries
-      });
-
       const mutationResult: WalletMutationResult = {
         walletId: Number(wallet.wallet_id),
         transactionId: Number(txn.wallet_transaction_id),
@@ -593,30 +590,51 @@ export class WalletService {
         allocations: allocations.map(a => ({ accountType: a.accountType, amount: a.amount }))
       };
 
-      // Store idempotency record
-      if (idempotencyKey) {
-        await tx.wallet_idempotency_records.upsert({
-          where: {
-            user_id_idempotency_key: {
-              user_id: userId,
-              idempotency_key: idempotencyKey
+      const postOps: Promise<any>[] = [
+        ...allocations.map((alloc) =>
+          tx.wallet_transaction_allocations.create({
+            data: {
+              wallet_transaction_id: txn.wallet_transaction_id,
+              account_type: alloc.accountType,
+              amount: alloc.amount
             }
-          },
-          create: {
-            user_id: userId,
-            idempotency_key: idempotencyKey,
-            operation_type: 'DEBIT',
-            wallet_transaction_id: txn.wallet_transaction_id,
-            status: 'SUCCEEDED',
-            response_json: mutationResult as any
-          },
-          update: {
-            status: 'SUCCEEDED',
-            wallet_transaction_id: txn.wallet_transaction_id,
-            response_json: mutationResult as any
-          }
-        });
+          })
+        ),
+        walletLedgerService.recordJournal(tx, {
+          walletId: wallet.wallet_id,
+          walletTransactionId: txn.wallet_transaction_id,
+          journalId,
+          entries: journalEntries
+        })
+      ];
+
+      if (idempotencyKey) {
+        postOps.push(
+          tx.wallet_idempotency_records.upsert({
+            where: {
+              user_id_idempotency_key: {
+                user_id: userId,
+                idempotency_key: idempotencyKey
+              }
+            },
+            create: {
+              user_id: userId,
+              idempotency_key: idempotencyKey,
+              operation_type: 'DEBIT',
+              wallet_transaction_id: txn.wallet_transaction_id,
+              status: 'SUCCEEDED',
+              response_json: mutationResult as any
+            },
+            update: {
+              status: 'SUCCEEDED',
+              wallet_transaction_id: txn.wallet_transaction_id,
+              response_json: mutationResult as any
+            }
+          })
+        );
       }
+
+      await Promise.all(postOps);
 
       return mutationResult;
     },

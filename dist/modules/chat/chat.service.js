@@ -354,11 +354,13 @@ class ChatService {
      * 3. Astrologer manually accepts a pending chat request
      */
     async acceptChat(astrologerUserId, sessionId) {
-        const astro = await this.getAstrologerByUserId(astrologerUserId);
-        const now = await (0, db_clock_1.getDbNow)();
-        const session = await database_1.prisma.chat_sessions.findUnique({
-            where: { chat_session_id: sessionId }
-        });
+        const [astro, now, session] = await Promise.all([
+            this.getAstrologerByUserId(astrologerUserId),
+            (0, db_clock_1.getDbNow)(),
+            database_1.prisma.chat_sessions.findUnique({
+                where: { chat_session_id: sessionId }
+            })
+        ]);
         if (!session) {
             throw new app_error_1.NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
         }
@@ -421,9 +423,19 @@ class ChatService {
             });
             return activeSession;
         });
-        // Debit first minute upfront ONLY now that chat is ACTIVE; safely rollback if debit fails
+        // Debit first minute upfront ONLY now that chat is ACTIVE; safely rollback if debit fails.
+        // Load customer profile in parallel to minimize total acceptChat latency.
+        let billingStartedAt = now;
+        let customerProfile;
         try {
-            await chat_billing_service_1.chatBillingService.startBilling(sessionId);
+            const [billingRes, resolvedProfile] = await Promise.all([
+                chat_billing_service_1.chatBillingService.startBilling(sessionId),
+                this.getCustomerBasicProfile(session.customer_user_id)
+            ]);
+            if (billingRes?.billing_started_at) {
+                billingStartedAt = billingRes.billing_started_at;
+            }
+            customerProfile = resolvedProfile;
         }
         catch (billingErr) {
             logger_1.logger.error({ err: billingErr?.message, sessionId }, 'Minute 1 billing failed during acceptChat; rolling back session');
@@ -452,22 +464,28 @@ class ChatService {
                 .catch(() => { });
             throw new app_error_1.BadRequestError('Customer wallet balance is insufficient to start billing for this consultation.', 'INSUFFICIENT_BALANCE');
         }
-        // Synchronize real-time presence to ON_CHAT & broadcast
-        await presence_service_1.presenceService.onConsultationStarted({
-            astrologerId: astro.astrologer_id,
-            consultationId: sessionId,
-            consultationType: 'CHAT'
-        });
         // Requirement #1: Automatically persist Customer Basic Profile (Name, DOB, Gender, Birth Place)
-        // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent).
-        const customerProfile = await this.getCustomerBasicProfile(session.customer_user_id);
+        // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent),
+        // while synchronizing real-time presence to ON_CHAT in parallel (non-fatal).
         const introClientMessageId = `profile-intro:${sessionId}`;
-        let introMessage = await database_1.prisma.chat_messages.findFirst({
-            where: {
-                chat_session_id: sessionId,
-                client_message_id: introClientMessageId
-            }
-        });
+        const [existingIntro] = await Promise.all([
+            database_1.prisma.chat_messages.findFirst({
+                where: {
+                    chat_session_id: sessionId,
+                    client_message_id: introClientMessageId
+                }
+            }),
+            presence_service_1.presenceService
+                .onConsultationStarted({
+                astrologerId: astro.astrologer_id,
+                consultationId: sessionId,
+                consultationType: 'CHAT'
+            })
+                .catch((presErr) => {
+                logger_1.logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence on chat accept');
+            })
+        ]);
+        let introMessage = existingIntro;
         if (!introMessage) {
             introMessage = await database_1.prisma.chat_messages.create({
                 data: {
@@ -476,7 +494,7 @@ class ChatService {
                     message_type: 'PROFILE_CARD',
                     message_text: this.buildCustomerProfileIntroText(customerProfile),
                     client_message_id: introClientMessageId,
-                    sent_at: now
+                    sent_at: billingStartedAt
                 }
             });
         }
@@ -502,8 +520,8 @@ class ChatService {
                 astrologer_name: astro.display_name,
                 customer_user_id: Number(session.customer_user_id),
                 customer_profile: customerProfile,
-                billing_started_at: now.toISOString(),
-                server_time: now.toISOString(),
+                billing_started_at: billingStartedAt.toISOString(),
+                server_time: billingStartedAt.toISOString(),
                 rate_per_minute: rate,
                 first_message: formattedIntroMessage,
                 profile_message: formattedIntroMessage
@@ -518,7 +536,7 @@ class ChatService {
             chat_session_id: updated.chat_session_id,
             status: updated.status,
             accepted_at: updated.accepted_at,
-            billing_started_at: updated.billing_started_at,
+            billing_started_at: billingStartedAt,
             rate_per_minute: Number(updated.rate_per_minute),
             customer_profile: customerProfile,
             first_message: formattedIntroMessage

@@ -434,6 +434,30 @@ describe('Comprehensive QA Catalogue — Gap Closure Suite', () => {
     );
   });
 
+  it('BILL-003b: concurrent worker P2002 unique constraint on minute billing skips idempotently instead of killing chat', async () => {
+    const started65sAgo = new Date(Date.now() - 65_000);
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-p2002',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      rate_per_minute: 10,
+      last_billed_minute: 1,
+      billable_minutes: 1,
+      gross_amount: 10,
+      billing_started_at: started65sAgo,
+    });
+    (prisma.chat_billing_entries.findUnique as jest.Mock).mockResolvedValue(null);
+    (walletService.getBalance as jest.Mock).mockResolvedValue({ available_balance: 300 });
+    (walletService.debit as jest.Mock).mockResolvedValueOnce({ transactionId: '501', duplicate: true });
+    (prisma.chat_billing_entries.create as jest.Mock).mockRejectedValueOnce({ code: 'P2002' });
+
+    const res = await chatBillingService.processIntervalBilling('sess-p2002');
+    expect(res.active).toBe(true);
+    expect((res as any).ended).toBeUndefined();
+    expect(prisma.chat_sessions.updateMany).not.toHaveBeenCalled();
+  });
+
   it('SEC-007: logger redacts authorization headers, tokens, passwords, OTPs, and secrets', () => {
     expect(REDACTED_LOG_PATHS).toEqual(
       expect.arrayContaining([
