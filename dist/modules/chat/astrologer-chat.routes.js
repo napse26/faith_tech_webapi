@@ -22,7 +22,9 @@ router.get('/sessions/:sessionId/summary', chat_controller_1.chatController.getS
 router.post('/sessions/:sessionId/read', astrologer_chat_controller_1.astrologerChatController.markMessagesRead);
 router.post('/sessions/:sessionId/read-cursor', astrologer_chat_controller_1.astrologerChatController.markMessagesRead);
 router.post('/sessions/:sessionId/end', (0, validate_1.validate)({ body: chat_schemas_1.endChatSessionSchema }), astrologer_chat_controller_1.astrologerChatController.endSession);
-// 3. Astrologer messages
+// 3. Astrologer messages & attachments
 router.get('/sessions/:sessionId/messages', chat_controller_1.chatController.getMessages);
 router.post('/sessions/:sessionId/messages', (0, validate_1.validate)({ body: chat_schemas_1.sendChatMessageSchema }), chat_controller_1.chatController.sendMessage);
+router.post('/sessions/:sessionId/attachments/upload-url', (0, validate_1.validate)({ body: chat_schemas_1.createAttachmentUploadSchema }), chat_controller_1.chatController.createAttachmentUpload);
+router.post('/sessions/:sessionId/attachments/upload', (0, validate_1.validate)({ body: chat_schemas_1.uploadChatAttachmentSchema }), chat_controller_1.chatController.uploadAttachment);
 exports.astrologerChatRoutes = router;

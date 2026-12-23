@@ -89,13 +89,13 @@ export function createApp(): Express {
   );
   app.use(
     express.json({
-      limit: '8mb',
+      limit: '15mb',
       verify: (req: Request & { rawBody?: Buffer }, _res, buf) => {
         req.rawBody = buf;
       }
     })
   );
-  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '15mb' }));
   app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')));
 
   // Request correlation / trace ID & gzip JSON response compression

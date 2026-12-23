@@ -95,7 +95,11 @@ export const partnerController = {
 
   async updateConsultationSettings(req: Request, res: Response, next: NextFunction) {
     try {
-      const data = await partnerService.updateConsultationSettings(req.user!.userId, req.body);
+      const data = await partnerService.updateConsultationSettings(
+        req.user!.userId,
+        req.body,
+        req.astrologerAuth?.astrologerId
+      );
       res.status(200).json(createSuccessResponse(data, 'Consultation settings updated', req.traceId));
     } catch (err) {
       next(err);

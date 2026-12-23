@@ -460,6 +460,72 @@ describe('Comprehensive QA Catalogue — Gap Closure Suite', () => {
     expect(prisma.chat_sessions.updateMany).not.toHaveBeenCalled();
   });
 
+  it('BILL-009: ceiling round-off settles 2 min 1 sec (121s) as 3 billable minutes and charges final started minute', async () => {
+    const started121sAgo = new Date(Date.now() - 121_000);
+    (prisma.chat_sessions.findUnique as jest.Mock)
+      .mockResolvedValueOnce({
+        chat_session_id: 'sess-ceil-121',
+        customer_user_id: BigInt(55),
+        astrologer_id: BigInt(10),
+        status: 'ACTIVE',
+        rate_per_minute: 10,
+        commission_percentage: 20,
+        last_billed_minute: 2,
+        billable_minutes: 2,
+        gross_amount: 20,
+        billing_started_at: started121sAgo,
+      })
+      .mockResolvedValueOnce({
+        chat_session_id: 'sess-ceil-121',
+        status: 'COMPLETED',
+        billable_minutes: 3,
+        gross_amount: 30,
+        astrologer_earning: 24,
+        billing_started_at: started121sAgo,
+        ended_at: new Date(),
+      });
+    (prisma.chat_billing_entries.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    (walletService.getBalance as jest.Mock).mockResolvedValueOnce({ available_balance: 200 });
+    (walletService.debit as jest.Mock).mockResolvedValueOnce({ transactionId: '8803', duplicate: false });
+    (prisma.chat_billing_entries.create as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_sessions.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    (prisma.astrologers.update as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_session_events.create as jest.Mock).mockResolvedValueOnce({});
+
+    const settled = await chatBillingService.settleSession('sess-ceil-121', 'CUSTOMER_ENDED', BigInt(55));
+    expect(walletService.debit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 10,
+        idempotencyKey: 'chat:sess-ceil-121:minute:3',
+      })
+    );
+    expect(prisma.chat_sessions.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          billable_minutes: 3,
+          gross_amount: 30,
+          astrologer_earning: 24,
+        }),
+      })
+    );
+    expect(settled?.billable_minutes).toBe(3);
+  });
+
+  it('CHAT-007b: blocks customer from messaging while acceptChat has not completed billing_status=RUNNING', async () => {
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-pre-billing',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      billing_status: 'NOT_STARTED',
+      astrologers: { user_id: BigInt(20) },
+    });
+
+    await expect(
+      chatService.sendMessage(BigInt(55), 'sess-pre-billing', { text: 'Hello before accept finishes' })
+    ).rejects.toMatchObject({ errorCode: 'CHAT_NOT_ACTIVE', statusCode: 400 });
+  });
+
   it('SEC-007: logger redacts authorization headers, tokens, passwords, OTPs, and secrets', () => {
     expect(REDACTED_LOG_PATHS).toEqual(
       expect.arrayContaining([

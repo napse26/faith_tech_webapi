@@ -7,6 +7,7 @@ const http_1 = __importDefault(require("http"));
 const app_1 = require("./app");
 const env_1 = require("./config/env");
 const database_1 = require("./config/database");
+const db_clock_1 = require("./common/utils/db-clock");
 const redis_1 = require("./config/redis");
 const logger_1 = require("./common/utils/logger");
 const socket_1 = require("./realtime/socket");
@@ -18,6 +19,8 @@ async function bootstrap() {
         logger_1.logger.info('Connecting to PostgreSQL database...');
         await (0, database_1.connectDatabase)();
         logger_1.logger.info('Connected to PostgreSQL successfully.');
+        // Warm PostgreSQL clock-skew offset cache in background so getDbNow() is 0ms on hot paths
+        (0, db_clock_1.syncDbClockOffset)().catch(() => { });
         // 2. Initialize Redis (enters controlled degraded mode if unavailable, never crashes)
         await (0, redis_1.initRedis)();
         (0, redis_1.onRedisReconnect)(async () => {

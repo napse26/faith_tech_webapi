@@ -25,6 +25,7 @@ router.post('/sessions/:sessionId/end', (0, validate_1.validate)({ body: chat_sc
 router.get('/sessions/:sessionId/messages', chat_controller_1.chatController.getMessages);
 router.post('/sessions/:sessionId/messages', (0, validate_1.validate)({ body: chat_schemas_1.sendChatMessageSchema }), chat_controller_1.chatController.sendMessage);
 router.post('/sessions/:sessionId/attachments/upload-url', (0, validate_1.validate)({ body: chat_schemas_1.createAttachmentUploadSchema }), chat_controller_1.chatController.createAttachmentUpload);
+router.post('/sessions/:sessionId/attachments/upload', (0, validate_1.validate)({ body: chat_schemas_1.uploadChatAttachmentSchema }), chat_controller_1.chatController.uploadAttachment);
 // 4. User-wise Chat Transaction History
 router.get('/transactions', chat_controller_1.chatController.getChatTransactions);
 exports.chatRoutes = router;

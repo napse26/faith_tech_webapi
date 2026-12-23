@@ -29,6 +29,14 @@ export interface CreateAttachmentUploadDto {
   magicBytesHex?: string;
 }
 
+export interface UploadChatAttachmentDto {
+  filename: string;
+  mimeType: string;
+  mediaType: 'IMAGE' | 'FILE' | 'VOICE';
+  fileBase64: string;
+  durationSeconds?: number;
+}
+
 export interface AdminRefundChatSessionDto {
   amount: number;
   reason: string;

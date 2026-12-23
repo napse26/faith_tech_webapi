@@ -6,6 +6,7 @@ import {
   createChatRequestSchema,
   sendChatMessageSchema,
   createAttachmentUploadSchema,
+  uploadChatAttachmentSchema,
   endChatSessionSchema
 } from './chat.schemas';
 
@@ -32,6 +33,7 @@ router.post('/sessions/:sessionId/end', validate({ body: endChatSessionSchema })
 router.get('/sessions/:sessionId/messages', chatController.getMessages);
 router.post('/sessions/:sessionId/messages', validate({ body: sendChatMessageSchema }), chatController.sendMessage);
 router.post('/sessions/:sessionId/attachments/upload-url', validate({ body: createAttachmentUploadSchema }), chatController.createAttachmentUpload);
+router.post('/sessions/:sessionId/attachments/upload', validate({ body: uploadChatAttachmentSchema }), chatController.uploadAttachment);
 
 // 4. User-wise Chat Transaction History
 router.get('/transactions', chatController.getChatTransactions);

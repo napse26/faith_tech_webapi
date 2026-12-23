@@ -44,25 +44,32 @@ export async function processActiveChatBilling(): Promise<void> {
           );
 
           if (io) {
+            const endedAtIso = new Date().toISOString();
+            const elapsedOnEnd = session.billing_started_at
+              ? Math.max(0, Math.floor((Date.now() - session.billing_started_at.getTime()) / 1000))
+              : 0;
             const payload = {
               chat_session_id: session.chat_session_id,
               sessionId: session.chat_session_id,
               status: 'COMPLETED',
               reason: result.reason,
               endReason: result.reason,
+              elapsed_seconds: elapsedOnEnd,
+              elapsedSeconds: elapsedOnEnd,
               billable_minutes: result.billableMinutes ?? session.last_billed_minute,
               gross_amount: result.grossAmount ?? 0,
               astrologer_earning: result.astrologerEarning ?? 0,
-              ended_at: new Date().toISOString(),
+              ended_at: endedAtIso,
               message:
                 result.reason === 'INSUFFICIENT_FUNDS'
                   ? 'Chat consultation ended due to insufficient wallet balance.'
                   : 'Chat consultation ended due to a billing issue.'
             };
 
-            io.to(`chat:${session.chat_session_id}`).emit('chat:session:ended', payload);
-            io.to(`user:${session.customer_user_id}`).emit('chat:session:ended', payload);
-            io.to(`astrologer:${session.astrologer_id}`).emit('chat:session:ended', payload);
+            io.to(`chat:${session.chat_session_id}`)
+              .to(`user:${session.customer_user_id}`)
+              .to(`astrologer:${session.astrologer_id}`)
+              .emit('chat:session:ended', payload);
           }
         } else if (result.active && io) {
           const elapsed = result.elapsedSeconds ?? 0;
@@ -89,7 +96,10 @@ export async function processActiveChatBilling(): Promise<void> {
             billingStartedAt: startedIso,
             serverTimestamp: new Date().toISOString()
           };
-          io.to(`chat:${session.chat_session_id}`).emit('chat:session:timer', timerPayload);
+          io.to(`chat:${session.chat_session_id}`)
+            .to(`user:${session.customer_user_id}`)
+            .to(`astrologer:${session.astrologer_id}`)
+            .emit('chat:session:timer', timerPayload);
 
           if (result.lowBalanceWarning) {
             io.to(`user:${session.customer_user_id}`).emit('chat:billing:low_balance', {

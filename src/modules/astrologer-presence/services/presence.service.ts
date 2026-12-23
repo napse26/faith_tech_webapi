@@ -72,20 +72,31 @@ export class PresenceService {
     overrideActiveDeviceCount?: number;
     touchHeartbeat?: boolean;
     forceLog?: boolean;
+    now?: Date;
+    existingPresence?: Awaited<ReturnType<typeof presenceRepository.getOrCreatePresence>> | null;
+    skipAstrologersUpdate?: boolean;
     tx?: Prisma.TransactionClient;
   }): Promise<{
     presence: OwnAstrologerPresence;
     previousStatus: PresenceStatus | null;
     statusChanged: boolean;
   }> {
-    const now = await getDbNow();
-    const existing = await presenceRepository.getOrCreatePresence(params.astrologerId, params.tx);
-    const previousStatus = existing.status;
+    const now = params.now || (await getDbNow());
 
-    const activeDeviceCount =
+    // Fetch only missing inputs in parallel (0 RTTs when caller preloads/overrides them)
+    const [existing, activeDeviceCount, dbConsult] = await Promise.all([
+      params.existingPresence
+        ? Promise.resolve(params.existingPresence)
+        : presenceRepository.getOrCreatePresence(params.astrologerId, params.tx),
       params.overrideActiveDeviceCount !== undefined
-        ? params.overrideActiveDeviceCount
-        : await heartbeatService.getActiveDeviceCount(params.astrologerId);
+        ? Promise.resolve(params.overrideActiveDeviceCount)
+        : heartbeatService.getActiveDeviceCount(params.astrologerId),
+      params.overrideConsultationId !== undefined
+        ? Promise.resolve(undefined)
+        : presenceRepository.findActiveConsultation(params.astrologerId, params.tx)
+    ]);
+
+    const previousStatus = existing.status;
 
     // Check authoritative active consultation if not explicitly passed
     let activeConsultationId =
@@ -98,7 +109,6 @@ export class PresenceService {
         : existing.current_consultation_type;
 
     if (params.overrideConsultationId === undefined) {
-      const dbConsult = await presenceRepository.findActiveConsultation(params.astrologerId, params.tx);
       activeConsultationId = dbConsult?.consultationId ?? null;
       activeConsultationType = dbConsult?.consultationType ?? null;
     }
@@ -166,8 +176,34 @@ export class PresenceService {
       reason: params.reason ?? null,
       metadata: params.metadata ?? null,
       forceLog: params.forceLog,
+      now,
+      skipAstrologersUpdate: params.skipAstrologersUpdate,
       tx: params.tx
     });
+
+    const lastSeenAt =
+      updated.status === 'OFFLINE'
+        ? (updated.last_offline_at || updated.last_heartbeat_at || updated.updated_at).toISOString()
+        : null;
+
+    // Broadcast live presence immediately after DB state persists so customers see updates with zero extra delay
+    if (statusChanged || params.forceLog) {
+      presenceEventsEmitter.emitPresenceUpdated(
+        {
+          astrologerId: Number(params.astrologerId),
+          status: updated.status,
+          previousStatus,
+          isAvailable: calculated.isAvailable,
+          canAcceptChat: calculated.canAcceptChat,
+          canAcceptCall: calculated.canAcceptCall,
+          lastSeenAt,
+          timestamp: now.toISOString()
+        },
+        true
+      );
+      // Immediately evict any cached public astrologer list/profile snapshots
+      appCache.invalidatePrefix('astrologers:public:').catch(() => {});
+    }
 
     // Update Redis live cache (best-effort; never throws)
     const redisRecord: RedisPresenceRecord = {
@@ -187,29 +223,6 @@ export class PresenceService {
       updatedAt: now.toISOString()
     };
     await redisPresenceService.setPresence(redisRecord);
-
-    const lastSeenAt =
-      updated.status === 'OFFLINE'
-        ? (updated.last_offline_at || updated.last_heartbeat_at || updated.updated_at).toISOString()
-        : null;
-
-    if (statusChanged || params.forceLog) {
-      presenceEventsEmitter.emitPresenceUpdated(
-        {
-          astrologerId: Number(params.astrologerId),
-          status: updated.status,
-          previousStatus,
-          isAvailable: calculated.isAvailable,
-          canAcceptChat: calculated.canAcceptChat,
-          canAcceptCall: calculated.canAcceptCall,
-          lastSeenAt,
-          timestamp: now.toISOString()
-        },
-        true
-      );
-      // Immediately evict any cached public astrologer list/profile snapshots
-      appCache.invalidatePrefix('astrologers:public:').catch(() => {});
-    }
 
     const ownPresence: OwnAstrologerPresence = {
       astrologerId: Number(params.astrologerId),
@@ -246,10 +259,34 @@ export class PresenceService {
    */
   async goOnline(
     userId: bigint,
-    params: { deviceId?: string; socketSessionId?: string | null; fallbackSessionId?: string }
+    params: {
+      deviceId?: string;
+      socketSessionId?: string | null;
+      fallbackSessionId?: string;
+      preloadedAstro?: Awaited<ReturnType<typeof presenceRepository.findAstrologerByUserId>>;
+      precheckedActiveConsult?: { consultationId: string; consultationType: string } | null;
+      skipAstrologersUpdate?: boolean;
+    }
   ): Promise<OwnAstrologerPresence> {
-    const astro = await this.resolveAuthenticatedAstrologer(userId);
-    const activeConsult = await presenceRepository.findActiveConsultation(astro.astrologer_id);
+    const astro = params.preloadedAstro ?? (await this.resolveAuthenticatedAstrologer(userId));
+    if (params.preloadedAstro) {
+      const userStatus = astro.users_astrologers_user_idTousers?.status;
+      const userActive = astro.users_astrologers_user_idTousers?.is_active;
+      if (userStatus === 'BLOCKED' || userStatus === 'SUSPENDED' || userActive === false) {
+        throw new ForbiddenError('Astrologer user account is not active', 'ACCOUNT_INACTIVE');
+      }
+      if (astro.onboarding_status !== 'APPROVED' && astro.onboarding_status !== 'SELECTED') {
+        throw new ForbiddenError(
+          'Only approved astrologers can manage live presence',
+          'ASTROLOGER_NOT_APPROVED'
+        );
+      }
+    }
+
+    const activeConsult =
+      params.precheckedActiveConsult !== undefined
+        ? params.precheckedActiveConsult
+        : await presenceRepository.findActiveConsultation(astro.astrologer_id);
     if (activeConsult) {
       throw new ConflictError(
         'Cannot manually switch to ONLINE while an active consultation is in progress',
@@ -257,28 +294,36 @@ export class PresenceService {
       );
     }
 
+    const now = await getDbNow();
     const deviceId = params.deviceId || `session:${params.fallbackSessionId || userId.toString()}`;
-    await heartbeatService.registerSession({
-      astrologerId: astro.astrologer_id,
-      deviceId,
-      socketSessionId: params.socketSessionId
-    });
 
-    const activeCount = Math.max(1, await heartbeatService.getActiveDeviceCount(astro.astrologer_id));
-
-    const { presence } = await this.recalculateAndSync({
-      astrologerId: astro.astrologer_id,
-      changedBy: `ASTROLOGER:${userId.toString()}`,
-      reason: 'Astrologer went online',
-      metadata: { deviceId },
-      overrideIsAvailable: true,
-      overrideIsOnBreak: false,
-      overrideBreakReason: null,
-      overrideBreakStartedAt: null,
-      overrideBreakExpiresAt: null,
-      overrideActiveDeviceCount: activeCount,
-      touchHeartbeat: true
-    });
+    // Register device session and persist/broadcast ONLINE presence in parallel (disjoint tables)
+    const [, { presence }] = await Promise.all([
+      heartbeatService.registerSession({
+        astrologerId: astro.astrologer_id,
+        deviceId,
+        socketSessionId: params.socketSessionId,
+        now
+      }),
+      this.recalculateAndSync({
+        astrologerId: astro.astrologer_id,
+        changedBy: `ASTROLOGER:${userId.toString()}`,
+        reason: 'Astrologer went online',
+        metadata: { deviceId },
+        overrideIsAvailable: true,
+        overrideIsOnBreak: false,
+        overrideBreakReason: null,
+        overrideBreakStartedAt: null,
+        overrideBreakExpiresAt: null,
+        overrideConsultationId: null,
+        overrideConsultationType: null,
+        overrideActiveDeviceCount: 1,
+        touchHeartbeat: true,
+        now,
+        existingPresence: astro.astrologer_presence ?? undefined,
+        skipAstrologersUpdate: params.skipAstrologersUpdate
+      })
+    ]);
 
     presenceEventsEmitter.emitAvailabilityUpdated({
       astrologerId: Number(astro.astrologer_id),
@@ -297,21 +342,42 @@ export class PresenceService {
    */
   async goOffline(
     userId: bigint,
-    params: { deviceId?: string; allDevices?: boolean; fallbackSessionId?: string }
-  ): Promise<OwnAstrologerPresence> {
-    const astro = await this.resolveAuthenticatedAstrologer(userId);
-    const deviceId = params.deviceId || `session:${params.fallbackSessionId || userId.toString()}`;
-
-    let remainingCount: number;
-    if (params.allDevices) {
-      await heartbeatService.disconnectAllDevices(astro.astrologer_id);
-      remainingCount = 0;
-    } else {
-      remainingCount = await heartbeatService.disconnectDevice({
-        astrologerId: astro.astrologer_id,
-        deviceId
-      });
+    params: {
+      deviceId?: string;
+      allDevices?: boolean;
+      fallbackSessionId?: string;
+      preloadedAstro?: Awaited<ReturnType<typeof presenceRepository.findAstrologerByUserId>>;
+      skipAstrologersUpdate?: boolean;
     }
+  ): Promise<OwnAstrologerPresence> {
+    const astro = params.preloadedAstro ?? (await this.resolveAuthenticatedAstrologer(userId));
+    const deviceId = params.deviceId || `session:${params.fallbackSessionId || userId.toString()}`;
+    const now = await getDbNow();
+
+    if (params.allDevices) {
+      const [, { presence }] = await Promise.all([
+        heartbeatService.disconnectAllDevices(astro.astrologer_id, now),
+        this.recalculateAndSync({
+          astrologerId: astro.astrologer_id,
+          changedBy: `ASTROLOGER:${userId.toString()}`,
+          reason: 'Astrologer went offline',
+          metadata: { deviceId, allDevices: true, remainingCount: 0 },
+          overrideActiveDeviceCount: 0,
+          overrideIsAvailable: false,
+          overrideConsultationId: astro.astrologer_presence?.current_consultation_id ?? null,
+          overrideConsultationType: astro.astrologer_presence?.current_consultation_type ?? null,
+          now,
+          existingPresence: astro.astrologer_presence ?? undefined,
+          skipAstrologersUpdate: params.skipAstrologersUpdate
+        })
+      ]);
+      return presence;
+    }
+
+    const remainingCount = await heartbeatService.disconnectDevice({
+      astrologerId: astro.astrologer_id,
+      deviceId
+    });
 
     const { presence } = await this.recalculateAndSync({
       astrologerId: astro.astrologer_id,
@@ -320,9 +386,12 @@ export class PresenceService {
         remainingCount > 0
           ? 'Device disconnected; another device remains active'
           : 'Astrologer went offline',
-      metadata: { deviceId, allDevices: Boolean(params.allDevices), remainingCount },
+      metadata: { deviceId, allDevices: false, remainingCount },
       overrideActiveDeviceCount: remainingCount,
-      overrideIsAvailable: remainingCount === 0 ? false : undefined
+      overrideIsAvailable: remainingCount === 0 ? false : undefined,
+      now,
+      existingPresence: astro.astrologer_presence ?? undefined,
+      skipAstrologersUpdate: params.skipAstrologersUpdate
     });
 
     return presence;

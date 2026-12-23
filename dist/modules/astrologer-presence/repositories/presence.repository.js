@@ -205,29 +205,32 @@ class PresenceRepository {
     }
     /**
      * Checks authoritative active consultations (chat_sessions or consultation_billing_sessions) in PostgreSQL.
+     * Executes both lookups in parallel to cut cross-region DB RTT in half.
      */
     async findActiveConsultation(astrologerId, tx) {
         const db = tx || database_1.prisma;
-        const activeChat = await db.chat_sessions.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                status: 'ACTIVE'
-            },
-            select: { chat_session_id: true }
-        });
+        const [activeChat, activeBilling] = await Promise.all([
+            db.chat_sessions.findFirst({
+                where: {
+                    astrologer_id: astrologerId,
+                    status: 'ACTIVE'
+                },
+                select: { chat_session_id: true }
+            }),
+            db.consultation_billing_sessions.findFirst({
+                where: {
+                    astrologer_id: astrologerId,
+                    status: { in: ['ACTIVE', 'PAUSED'] }
+                },
+                select: { session_id: true, consultation_type: true }
+            })
+        ]);
         if (activeChat) {
             return {
                 consultationId: activeChat.chat_session_id,
                 consultationType: 'CHAT'
             };
         }
-        const activeBilling = await db.consultation_billing_sessions.findFirst({
-            where: {
-                astrologer_id: astrologerId,
-                status: { in: ['ACTIVE', 'PAUSED'] }
-            },
-            select: { session_id: true, consultation_type: true }
-        });
         if (activeBilling) {
             return {
                 consultationId: activeBilling.session_id,
@@ -241,57 +244,61 @@ class PresenceRepository {
      * and writes an audit entry to astrologer_presence_logs ONLY when status changed or forceLog is true.
      */
     async persistPresenceTransition(params) {
-        const now = await (0, db_clock_1.getDbNow)();
+        const now = params.now || (await (0, db_clock_1.getDbNow)());
         const isBusy = params.newStatus === 'BUSY' ||
             params.newStatus === 'ON_CHAT' ||
             params.newStatus === 'ON_CALL';
         const isOnline = params.newStatus === 'ONLINE' || isBusy;
-        const run = async (db) => {
-            const updated = await db.astrologer_presence.upsert({
-                where: { astrologer_id: params.astrologerId },
-                create: {
-                    astrologer_id: params.astrologerId,
-                    status: params.newStatus,
-                    connection_status: params.connectionStatus,
-                    is_available: params.isAvailable,
-                    is_on_break: params.isOnBreak,
-                    break_reason: params.breakReason ?? null,
-                    break_started_at: params.breakStartedAt ?? null,
-                    break_expires_at: params.breakExpiresAt ?? null,
-                    last_heartbeat_at: params.lastHeartbeatAt ?? null,
-                    last_online_at: params.lastOnlineAt ?? (isOnline ? now : null),
-                    last_offline_at: params.lastOfflineAt ?? (!isOnline ? now : null),
-                    current_consultation_id: params.currentConsultationId ?? null,
-                    current_consultation_type: params.currentConsultationType ?? null,
-                    updated_at: now
-                },
-                update: {
-                    status: params.newStatus,
-                    connection_status: params.connectionStatus,
-                    is_available: params.isAvailable,
-                    is_on_break: params.isOnBreak,
-                    break_reason: params.breakReason !== undefined ? params.breakReason : undefined,
-                    break_started_at: params.breakStartedAt !== undefined ? params.breakStartedAt : undefined,
-                    break_expires_at: params.breakExpiresAt !== undefined ? params.breakExpiresAt : undefined,
-                    last_heartbeat_at: params.lastHeartbeatAt !== undefined ? params.lastHeartbeatAt : undefined,
-                    last_online_at: params.lastOnlineAt !== undefined ? params.lastOnlineAt : undefined,
-                    last_offline_at: params.lastOfflineAt !== undefined ? params.lastOfflineAt : undefined,
-                    current_consultation_id: params.currentConsultationId !== undefined ? params.currentConsultationId : undefined,
-                    current_consultation_type: params.currentConsultationType !== undefined ? params.currentConsultationType : undefined,
-                    updated_at: now
-                }
-            });
-            // Keep legacy astrologers columns synchronized for backward compatibility
-            await db.astrologers.update({
-                where: { astrologer_id: params.astrologerId },
-                data: {
-                    is_online: isOnline,
-                    is_busy: isBusy,
-                    updated_on: now
-                }
-            });
+        const statusChanged = params.previousStatus !== params.newStatus;
+        const upsertData = {
+            where: { astrologer_id: params.astrologerId },
+            create: {
+                astrologer_id: params.astrologerId,
+                status: params.newStatus,
+                connection_status: params.connectionStatus,
+                is_available: params.isAvailable,
+                is_on_break: params.isOnBreak,
+                break_reason: params.breakReason ?? null,
+                break_started_at: params.breakStartedAt ?? null,
+                break_expires_at: params.breakExpiresAt ?? null,
+                last_heartbeat_at: params.lastHeartbeatAt ?? null,
+                last_online_at: params.lastOnlineAt ?? (isOnline ? now : null),
+                last_offline_at: params.lastOfflineAt ?? (!isOnline ? now : null),
+                current_consultation_id: params.currentConsultationId ?? null,
+                current_consultation_type: params.currentConsultationType ?? null,
+                updated_at: now
+            },
+            update: {
+                status: params.newStatus,
+                connection_status: params.connectionStatus,
+                is_available: params.isAvailable,
+                is_on_break: params.isOnBreak,
+                break_reason: params.breakReason !== undefined ? params.breakReason : undefined,
+                break_started_at: params.breakStartedAt !== undefined ? params.breakStartedAt : undefined,
+                break_expires_at: params.breakExpiresAt !== undefined ? params.breakExpiresAt : undefined,
+                last_heartbeat_at: params.lastHeartbeatAt !== undefined ? params.lastHeartbeatAt : undefined,
+                last_online_at: params.lastOnlineAt !== undefined ? params.lastOnlineAt : undefined,
+                last_offline_at: params.lastOfflineAt !== undefined ? params.lastOfflineAt : undefined,
+                current_consultation_id: params.currentConsultationId !== undefined ? params.currentConsultationId : undefined,
+                current_consultation_type: params.currentConsultationType !== undefined ? params.currentConsultationType : undefined,
+                updated_at: now
+            }
+        };
+        const runInTx = async (db) => {
+            const [updated] = await Promise.all([
+                db.astrologer_presence.upsert(upsertData),
+                params.skipAstrologersUpdate
+                    ? Promise.resolve(null)
+                    : db.astrologers.update({
+                        where: { astrologer_id: params.astrologerId },
+                        data: {
+                            is_online: isOnline,
+                            is_busy: isBusy,
+                            updated_on: now
+                        }
+                    })
+            ]);
             // Only write presence log when status actually transitioned (or explicit audit override)
-            const statusChanged = params.previousStatus !== params.newStatus;
             if (statusChanged || params.forceLog) {
                 await db.astrologer_presence_logs.create({
                     data: {
@@ -307,9 +314,39 @@ class PresenceRepository {
             return { updated, statusChanged };
         };
         if (params.tx) {
-            return run(params.tx);
+            return runInTx(params.tx);
         }
-        return database_1.prisma.$transaction(run);
+        // Standalone presence transitions (e.g., Go Online / Go Offline): execute presence upsert and
+        // legacy mirror update in parallel (1 RTT instead of 5 interactive tx RTTs), and write the
+        // audit log asynchronously so Socket.IO broadcasts reach customers immediately.
+        const [updated] = await Promise.all([
+            database_1.prisma.astrologer_presence.upsert(upsertData),
+            params.skipAstrologersUpdate
+                ? Promise.resolve(null)
+                : database_1.prisma.astrologers.update({
+                    where: { astrologer_id: params.astrologerId },
+                    data: {
+                        is_online: isOnline,
+                        is_busy: isBusy,
+                        updated_on: now
+                    }
+                })
+        ]);
+        if (statusChanged || params.forceLog) {
+            database_1.prisma.astrologer_presence_logs
+                .create({
+                data: {
+                    astrologer_id: params.astrologerId,
+                    previous_status: params.previousStatus,
+                    new_status: params.newStatus,
+                    changed_by: params.changedBy,
+                    reason: params.reason ?? null,
+                    metadata: params.metadata ?? client_1.Prisma.JsonNull
+                }
+            })
+                .catch(() => { });
+        }
+        return { updated, statusChanged };
     }
     /**
      * Batch fetches presence rows for a list of astrologer IDs (zero N+1 queries).

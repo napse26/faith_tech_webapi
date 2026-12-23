@@ -130,6 +130,16 @@ class ChatController {
             next(error);
         }
     }
+    async uploadAttachment(req, res, next) {
+        try {
+            const sessionId = req.params.sessionId;
+            const result = await chat_service_1.chatService.uploadAttachment(req.user.userId, sessionId, req.body);
+            res.status(201).json((0, api_response_1.createSuccessResponse)(result, 'Attachment uploaded successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     async getChatTransactions(req, res, next) {
         try {
             const page = req.query.page ? parseInt(req.query.page, 10) : 1;

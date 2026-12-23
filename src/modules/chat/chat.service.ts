@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { prisma } from '../../config/database';
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError } from '../../common/errors/app-error';
 import { walletService } from '../wallet/wallet.service';
@@ -6,6 +8,7 @@ import {
   CreateChatRequestDto,
   SendChatMessageDto,
   CreateAttachmentUploadDto,
+  UploadChatAttachmentDto,
   AdminRefundChatSessionDto,
   ChatSessionFilter,
   ChatMessageFilter,
@@ -470,46 +473,51 @@ export class ChatService {
     }
 
     // Atomic acceptance & concurrency lock via PostgreSQL row-level FOR UPDATE
-    const updated = await prisma.$transaction(async (tx) => {
-      // Lock astrologer row & validate no simultaneous active consultation / break
-      await presenceService.assertAstrologerBookableInTransaction(astro.astrologer_id, tx, {
-        allowWhenNoDeviceInLegacy: true
-      });
+    // Generous timeout (20s) prevents Prisma default 5s P2028 timeouts over cross-region Supabase links
+    const updated = await prisma.$transaction(
+      async (tx) => {
+        // Lock astrologer row & validate no simultaneous active consultation / break
+        await presenceService.assertAstrologerBookableInTransaction(astro.astrologer_id, tx, {
+          allowWhenNoDeviceInLegacy: true
+        });
 
-      // Re-verify chat session is still PENDING inside transaction to prevent race conditions
-      const lockedSession = await tx.chat_sessions.findUnique({
-        where: { chat_session_id: sessionId }
-      });
-      if (!lockedSession || lockedSession.status !== 'PENDING') {
-        throw new ConflictError('Chat request is no longer pending', 'CHAT_ALREADY_DECIDED');
-      }
-
-      const activeSession = await tx.chat_sessions.update({
-        where: { chat_session_id: sessionId },
-        data: {
-          status: 'ACTIVE',
-          accepted_at: now,
-          billing_started_at: now,
-          updated_at: now
+        // Re-verify chat session is still PENDING inside transaction to prevent race conditions
+        const lockedSession = await tx.chat_sessions.findUnique({
+          where: { chat_session_id: sessionId }
+        });
+        if (!lockedSession || lockedSession.status !== 'PENDING') {
+          throw new ConflictError('Chat request is no longer pending', 'CHAT_ALREADY_DECIDED');
         }
-      });
 
-      await tx.astrologers.update({
-        where: { astrologer_id: astro.astrologer_id },
-        data: { is_busy: true }
-      });
+        const activeSession = await tx.chat_sessions.update({
+          where: { chat_session_id: sessionId },
+          data: {
+            status: 'ACTIVE',
+            accepted_at: now,
+            billing_started_at: now,
+            updated_at: now
+          }
+        });
 
-      await tx.chat_session_events.create({
-        data: {
-          chat_session_id: sessionId,
-          actor_user_id: astrologerUserId,
-          event_type: 'REQUEST_ACCEPTED',
-          payload: { acceptedAt: now.toISOString() }
-        }
-      });
+        await Promise.all([
+          tx.astrologers.update({
+            where: { astrologer_id: astro.astrologer_id },
+            data: { is_busy: true }
+          }),
+          tx.chat_session_events.create({
+            data: {
+              chat_session_id: sessionId,
+              actor_user_id: astrologerUserId,
+              event_type: 'REQUEST_ACCEPTED',
+              payload: { acceptedAt: now.toISOString() }
+            }
+          })
+        ]);
 
-      return activeSession;
-    });
+        return activeSession;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     // Debit first minute upfront ONLY now that chat is ACTIVE; safely rollback if debit fails.
     // Load customer profile in parallel to minimize total acceptChat latency.
@@ -526,22 +534,27 @@ export class ChatService {
       customerProfile = resolvedProfile;
     } catch (billingErr: any) {
       logger.error({ err: billingErr?.message, sessionId }, 'Minute 1 billing failed during acceptChat; rolling back session');
-      await prisma.$transaction(async (tx) => {
-        await tx.chat_sessions.update({
-          where: { chat_session_id: sessionId },
-          data: {
-            status: 'FAILED',
-            billing_status: 'NOT_STARTED',
-            end_reason: 'INSUFFICIENT_FUNDS',
-            ended_at: new Date(),
-            updated_at: new Date()
-          }
-        });
-        await tx.astrologers.update({
-          where: { astrologer_id: astro.astrologer_id },
-          data: { is_busy: false }
-        });
-      });
+      await prisma.$transaction(
+        async (tx) => {
+          await Promise.all([
+            tx.chat_sessions.update({
+              where: { chat_session_id: sessionId },
+              data: {
+                status: 'FAILED',
+                billing_status: 'NOT_STARTED',
+                end_reason: 'INSUFFICIENT_FUNDS',
+                ended_at: new Date(),
+                updated_at: new Date()
+              }
+            }),
+            tx.astrologers.update({
+              where: { astrologer_id: astro.astrologer_id },
+              data: { is_busy: false }
+            })
+          ]);
+        },
+        { maxWait: 10000, timeout: 20000 }
+      );
       await presenceService
         .onConsultationEnded({
           astrologerId: astro.astrologer_id,
@@ -556,53 +569,57 @@ export class ChatService {
     }
 
     // Requirement #1: Automatically persist Customer Basic Profile (Name, DOB, Gender, Birth Place)
-    // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent),
-    // while synchronizing real-time presence to ON_CHAT in parallel (non-fatal).
+    // as the VERY FIRST durable message to the astrologer upon chat activation (idempotent).
+    // Anchor its sent_at 1s before billingStartedAt so it always orders strictly first.
     const introClientMessageId = `profile-intro:${sessionId}`;
-    const [existingIntro] = await Promise.all([
-      prisma.chat_messages.findFirst({
-        where: {
-          chat_session_id: sessionId,
-          client_message_id: introClientMessageId
-        }
-      }),
-      presenceService
-        .onConsultationStarted({
-          astrologerId: astro.astrologer_id,
-          consultationId: sessionId,
-          consultationType: 'CHAT'
-        })
-        .catch((presErr: any) => {
-          logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence on chat accept');
-        })
-    ]);
+    const introSentAt = new Date(billingStartedAt.getTime() - 1000);
+    let introMessage = await prisma.chat_messages.findFirst({
+      where: {
+        chat_session_id: sessionId,
+        client_message_id: introClientMessageId
+      }
+    });
 
-    let introMessage = existingIntro;
     if (!introMessage) {
-      introMessage = await prisma.chat_messages.create({
-        data: {
-          chat_session_id: sessionId,
-          sender_user_id: session.customer_user_id,
-          message_type: 'PROFILE_CARD',
-          message_text: this.buildCustomerProfileIntroText(customerProfile),
-          client_message_id: introClientMessageId,
-          sent_at: billingStartedAt
+      try {
+        introMessage = await prisma.chat_messages.create({
+          data: {
+            chat_session_id: sessionId,
+            sender_user_id: session.customer_user_id,
+            message_type: 'PROFILE_CARD',
+            message_text: this.buildCustomerProfileIntroText(customerProfile),
+            client_message_id: introClientMessageId,
+            sent_at: introSentAt
+          }
+        });
+      } catch (introErr: any) {
+        if (introErr?.code === 'P2002') {
+          introMessage = await prisma.chat_messages.findFirst({
+            where: {
+              chat_session_id: sessionId,
+              client_message_id: introClientMessageId
+            }
+          });
+        } else {
+          throw introErr;
         }
-      });
+      }
     }
 
-    const formattedIntroMessage = {
-      chat_message_id: introMessage.chat_message_id,
-      chat_session_id: introMessage.chat_session_id,
-      sender_user_id: Number(introMessage.sender_user_id),
-      sender_role: 'CUSTOMER' as const,
-      message_type: introMessage.message_type,
-      message_text: introMessage.message_text,
-      client_message_id: introMessage.client_message_id,
-      is_read: Boolean(introMessage.is_read),
-      attachment: null,
-      sent_at: introMessage.sent_at
-    };
+    const formattedIntroMessage = introMessage
+      ? {
+          chat_message_id: introMessage.chat_message_id,
+          chat_session_id: introMessage.chat_session_id,
+          sender_user_id: Number(introMessage.sender_user_id),
+          sender_role: 'CUSTOMER' as const,
+          message_type: introMessage.message_type,
+          message_text: introMessage.message_text,
+          client_message_id: introMessage.client_message_id,
+          is_read: Boolean(introMessage.is_read),
+          attachment: null,
+          sent_at: introMessage.sent_at
+        }
+      : null;
 
     // Socket.IO notification to customer, astrologer, and active chat room
     const io = getSocketIO();
@@ -626,11 +643,24 @@ export class ChatService {
         .to(`user:${session.customer_user_id}`)
         .to(`astrologer:${astro.astrologer_id}`)
         .emit('chat:session:started', startedPayload);
-      io.to(`chat:${sessionId}`)
-        .to(`user:${session.customer_user_id}`)
-        .to(`astrologer:${astro.astrologer_id}`)
-        .emit('chat:message:new', formattedIntroMessage);
+      if (formattedIntroMessage) {
+        io.to(`chat:${sessionId}`)
+          .to(`user:${session.customer_user_id}`)
+          .to(`astrologer:${astro.astrologer_id}`)
+          .emit('chat:message:new', formattedIntroMessage);
+      }
     }
+
+    // Sync real-time presence to ON_CHAT non-blocking so acceptChat returns fast and never 500s
+    presenceService
+      .onConsultationStarted({
+        astrologerId: astro.astrologer_id,
+        consultationId: sessionId,
+        consultationType: 'CHAT'
+      })
+      .catch((presErr: any) => {
+        logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence on chat accept');
+      });
 
     return {
       chat_session_id: updated.chat_session_id,
@@ -765,31 +795,42 @@ export class ChatService {
     const endReason = reason || (isCustomer ? 'CUSTOMER_ENDED' : 'ASTROLOGER_ENDED');
     const settled = await chatBillingService.settleSession(sessionId, endReason, userId);
 
+    const billingStart = settled?.billing_started_at ?? session.billing_started_at;
+    const endedAt = settled?.ended_at ?? (await getDbNow());
+    const elapsedSeconds = billingStart
+      ? Math.max(0, Math.floor((endedAt.getTime() - billingStart.getTime()) / 1000))
+      : 0;
+
     const io = getSocketIO();
     if (io) {
       const endedPayload = {
         chat_session_id: sessionId,
         sessionId,
         status: 'COMPLETED',
-        ended_at: settled?.ended_at?.toISOString() ?? new Date().toISOString(),
+        ended_at: endedAt.toISOString(),
+        elapsed_seconds: elapsedSeconds,
+        elapsedSeconds,
         billable_minutes: settled?.billable_minutes ?? 0,
         gross_amount: Number(settled?.gross_amount ?? 0),
         astrologer_earning: Number(settled?.astrologer_earning ?? 0),
         reason: endReason,
         endReason
       };
-      io.to(`chat:${sessionId}`).emit('chat:session:ended', endedPayload);
-      io.to(`user:${session.customer_user_id}`).emit('chat:session:ended', endedPayload);
-      io.to(`astrologer:${session.astrologer_id}`).emit('chat:session:ended', endedPayload);
+      io.to(`chat:${sessionId}`)
+        .to(`user:${session.customer_user_id}`)
+        .to(`astrologer:${session.astrologer_id}`)
+        .to(`user:${session.astrologers.user_id}`)
+        .emit('chat:session:ended', endedPayload);
     }
 
     return {
       chat_session_id: session.chat_session_id,
       status: 'COMPLETED',
+      elapsed_seconds: elapsedSeconds,
       billable_minutes: settled?.billable_minutes ?? 0,
       gross_amount: Number(settled?.gross_amount ?? 0),
       astrologer_earning: isAstrologer ? Number(settled?.astrologer_earning ?? 0) : undefined,
-      ended_at: settled?.ended_at,
+      ended_at: endedAt,
       end_reason: endReason
     };
   }
@@ -1337,6 +1378,11 @@ export class ChatService {
 
     const endReason = reason?.trim() || 'ADMIN_FORCE_ENDED';
     const settled = await chatBillingService.settleSession(sessionId, endReason, adminUserId);
+    const billingStart = settled?.billing_started_at ?? session.billing_started_at;
+    const endedAt = settled?.ended_at ?? (await getDbNow());
+    const elapsedSeconds = billingStart
+      ? Math.max(0, Math.floor((endedAt.getTime() - billingStart.getTime()) / 1000))
+      : 0;
 
     const io = getSocketIO();
     if (io) {
@@ -1344,21 +1390,25 @@ export class ChatService {
         chat_session_id: sessionId,
         sessionId,
         status: 'COMPLETED',
-        ended_at: settled?.ended_at?.toISOString() ?? new Date().toISOString(),
+        ended_at: endedAt.toISOString(),
+        elapsed_seconds: elapsedSeconds,
+        elapsedSeconds,
         billable_minutes: settled?.billable_minutes ?? 0,
         gross_amount: Number(settled?.gross_amount ?? 0),
         astrologer_earning: Number(settled?.astrologer_earning ?? 0),
         reason: endReason,
         endReason
       };
-      io.to(`chat:${sessionId}`).emit('chat:session:ended', endedPayload);
-      io.to(`user:${session.customer_user_id}`).emit('chat:session:ended', endedPayload);
-      io.to(`astrologer:${session.astrologer_id}`).emit('chat:session:ended', endedPayload);
+      io.to(`chat:${sessionId}`)
+        .to(`user:${session.customer_user_id}`)
+        .to(`astrologer:${session.astrologer_id}`)
+        .emit('chat:session:ended', endedPayload);
     }
 
     return {
       chat_session_id: sessionId,
       status: 'COMPLETED',
+      elapsed_seconds: elapsedSeconds,
       billable_minutes: settled?.billable_minutes ?? 0,
       gross_amount: Number(settled?.gross_amount ?? 0),
       astrologer_earning: Number(settled?.astrologer_earning ?? 0),
@@ -1539,7 +1589,7 @@ export class ChatService {
       throw new NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
     }
 
-    if (session.status !== 'ACTIVE') {
+    if (session.status !== 'ACTIVE' || session.billing_status === 'NOT_STARTED') {
       throw new BadRequestError(`Cannot send message to chat in ${session.status} state`, 'CHAT_NOT_ACTIVE');
     }
 
@@ -1551,6 +1601,19 @@ export class ChatService {
     }
 
     const senderRole: 'CUSTOMER' | 'ASTROLOGER' = isAstrologer ? 'ASTROLOGER' : 'CUSTOMER';
+
+    const formatAttachment = (att: any) =>
+      att
+        ? {
+            attachment_id: att.attachment_id,
+            filename: att.original_filename,
+            mime_type: att.mime_type,
+            media_type: att.media_type,
+            storage_key: att.storage_key,
+            file_url: att.storage_key?.startsWith('/') ? att.storage_key : `/uploads/${att.storage_key}`,
+            duration_seconds: att.duration_seconds
+          }
+        : null;
 
     // Client idempotency check (scoped to session + sender + client_message_id)
     if (dto.clientMessageId) {
@@ -1572,18 +1635,13 @@ export class ChatService {
           message_text: existing.message_text,
           client_message_id: existing.client_message_id,
           is_read: Boolean(existing.is_read),
-          attachment: existing.attachment ? {
-            attachment_id: existing.attachment.attachment_id,
-            filename: existing.attachment.original_filename,
-            media_type: existing.attachment.media_type,
-            storage_key: existing.attachment.storage_key,
-            duration_seconds: existing.attachment.duration_seconds
-          } : null,
+          attachment: formatAttachment(existing.attachment),
           sent_at: existing.sent_at
         };
       }
     }
 
+    const sentAt = await getDbNow();
     const msg = await prisma.chat_messages.create({
       data: {
         chat_session_id: sessionId,
@@ -1591,7 +1649,8 @@ export class ChatService {
         message_type: dto.messageType || 'TEXT',
         message_text: (dto.text || dto.messageText || '').trim(),
         attachment_id: dto.attachmentId,
-        client_message_id: dto.clientMessageId
+        client_message_id: dto.clientMessageId,
+        sent_at: sentAt
       },
       include: {
         attachment: true
@@ -1607,13 +1666,7 @@ export class ChatService {
       message_text: msg.message_text,
       client_message_id: msg.client_message_id,
       is_read: Boolean(msg.is_read),
-      attachment: msg.attachment ? {
-        attachment_id: msg.attachment.attachment_id,
-        filename: msg.attachment.original_filename,
-        media_type: msg.attachment.media_type,
-        storage_key: msg.attachment.storage_key,
-        duration_seconds: msg.attachment.duration_seconds
-      } : null,
+      attachment: formatAttachment(msg.attachment),
       sent_at: msg.sent_at
     };
 
@@ -1624,6 +1677,7 @@ export class ChatService {
       io.to(`chat:${sessionId}`)
         .to(`user:${session.customer_user_id}`)
         .to(`astrologer:${session.astrologer_id}`)
+        .to(`user:${session.astrologers.user_id}`)
         .emit('chat:message:new', formatted);
     }
 
@@ -1659,11 +1713,13 @@ export class ChatService {
     };
 
     if (filter.before && filter.after) {
-      where.sent_at = { lt: new Date(filter.before), gt: new Date(filter.after) };
+      const afterDate = new Date(new Date(filter.after).getTime() - 1000);
+      where.sent_at = { lt: new Date(filter.before), gte: afterDate };
     } else if (filter.before) {
       where.sent_at = { lt: new Date(filter.before) };
     } else if (filter.after) {
-      where.sent_at = { gt: new Date(filter.after) };
+      const afterDate = new Date(new Date(filter.after).getTime() - 1000);
+      where.sent_at = { gte: afterDate };
     }
 
     const [total, messages] = await Promise.all([
@@ -1694,8 +1750,12 @@ export class ChatService {
         attachment: m.attachment ? {
           attachment_id: m.attachment.attachment_id,
           filename: m.attachment.original_filename,
+          mime_type: m.attachment.mime_type,
           media_type: m.attachment.media_type,
           storage_key: m.attachment.storage_key,
+          file_url: m.attachment.storage_key?.startsWith('/')
+            ? m.attachment.storage_key
+            : `/uploads/${m.attachment.storage_key}`,
           duration_seconds: m.attachment.duration_seconds
         } : null
       })),
@@ -1754,6 +1814,83 @@ export class ChatService {
       storage_key: storageKey,
       filename: attachment.original_filename,
       media_type: attachment.media_type
+    };
+  }
+
+  /**
+   * 12. Direct base64 file/image attachment upload for Customer & Astrologer active chats.
+   * Validates MIME allowlist, extension, size, binary magic bytes, and malware signatures,
+   * stores the file under /uploads/chat/<sessionId>/, and returns the durable attachment record.
+   */
+  async uploadAttachment(userId: bigint, sessionId: string, dto: UploadChatAttachmentDto) {
+    const session = await prisma.chat_sessions.findUnique({
+      where: { chat_session_id: sessionId },
+      include: { astrologers: true }
+    });
+
+    if (!session || session.status !== 'ACTIVE') {
+      throw new BadRequestError('Attachments can only be uploaded to an active chat session', 'CHAT_NOT_ACTIVE');
+    }
+
+    const isCustomer = session.customer_user_id === userId;
+    const isAstrologer = session.astrologers.user_id === userId;
+
+    if (!isCustomer && !isAstrologer) {
+      throw new ForbiddenError('You are not a participant in this chat session', 'FORBIDDEN');
+    }
+
+    const rawBase64 = (dto.fileBase64 || '').trim();
+    const cleanedBase64 = rawBase64.includes(';base64,')
+      ? rawBase64.slice(rawBase64.indexOf(';base64,') + 8)
+      : rawBase64;
+    const buffer = Buffer.from(cleanedBase64, 'base64');
+
+    if (!buffer || buffer.length === 0) {
+      throw new BadRequestError('Uploaded file content is empty or invalid base64.', 'INVALID_FILE_CONTENT');
+    }
+
+    const headerBase64 = buffer.subarray(0, Math.min(512, buffer.length)).toString('base64');
+    const { sanitizedFilename } = validateAttachmentUpload({
+      filename: dto.filename,
+      mimeType: dto.mimeType,
+      sizeBytes: buffer.length,
+      mediaType: dto.mediaType,
+      durationSeconds: dto.durationSeconds,
+      headerBase64
+    });
+
+    const safeSessionDir = sessionId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const storedName = `${Date.now()}_${sanitizedFilename}`;
+    const targetDir = path.resolve(process.cwd(), 'uploads', 'chat', safeSessionDir);
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    const targetPath = path.join(targetDir, storedName);
+    await fs.promises.writeFile(targetPath, buffer);
+
+    const publicUrl = `/uploads/chat/${safeSessionDir}/${storedName}`;
+
+    const attachment = await prisma.chat_attachments.create({
+      data: {
+        chat_session_id: sessionId,
+        uploaded_by_user_id: userId,
+        storage_provider: 'LOCAL',
+        storage_key: publicUrl,
+        original_filename: sanitizedFilename,
+        mime_type: dto.mimeType.trim().toLowerCase(),
+        file_size_bytes: BigInt(buffer.length),
+        media_type: dto.mediaType,
+        duration_seconds: dto.durationSeconds,
+        scan_status: 'CLEAN'
+      }
+    });
+
+    return {
+      attachment_id: attachment.attachment_id,
+      storage_key: publicUrl,
+      file_url: publicUrl,
+      filename: attachment.original_filename,
+      mime_type: attachment.mime_type,
+      media_type: attachment.media_type,
+      size_bytes: buffer.length
     };
   }
 }

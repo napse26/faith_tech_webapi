@@ -46,6 +46,7 @@ exports.consultationSettingsSchema = zod_1.z.object({
     videoConsultationsEnabled: zod_1.z.boolean().optional(),
     preferredShift: zod_1.z.enum(['MORNING', 'AFTERNOON', 'EVENING', 'NIGHT']).optional(),
     isOnline: zod_1.z.boolean().optional(),
+    deviceId: zod_1.z.string().trim().min(1).max(255).optional(),
 });
 exports.partnerKycBankSchema = zod_1.z.object({
     panNumber: zod_1.z

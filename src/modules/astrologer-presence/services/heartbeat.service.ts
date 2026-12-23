@@ -16,8 +16,9 @@ export class HeartbeatService {
     astrologerId: bigint;
     deviceId: string;
     socketSessionId?: string | null;
+    now?: Date;
   }) {
-    const now = await getDbNow();
+    const now = params.now || (await getDbNow());
     const session = await presenceRepository.upsertConnectedDevice({
       astrologerId: params.astrologerId,
       deviceId: params.deviceId,
@@ -144,8 +145,8 @@ export class HeartbeatService {
   /**
    * Disconnects all devices for an astrologer.
    */
-  async disconnectAllDevices(astrologerId: bigint): Promise<void> {
-    const now = await getDbNow();
+  async disconnectAllDevices(astrologerId: bigint, preloadedNow?: Date): Promise<void> {
+    const now = preloadedNow || (await getDbNow());
     await presenceRepository.disconnectAllDevices(astrologerId, now);
     await redisPresenceService.clearAllDevices(astrologerId);
     const prefix = `${astrologerId}:`;

@@ -46,6 +46,7 @@ export const consultationSettingsSchema = z.object({
   videoConsultationsEnabled: z.boolean().optional(),
   preferredShift: z.enum(['MORNING', 'AFTERNOON', 'EVENING', 'NIGHT']).optional(),
   isOnline: z.boolean().optional(),
+  deviceId: z.string().trim().min(1).max(255).optional(),
 });
 
 export const partnerKycBankSchema = z.object({

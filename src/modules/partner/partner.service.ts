@@ -2,9 +2,10 @@ import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { prisma } from '../../config/database';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { generateAgoraRtcToken } from './agora-token.util';
 import { presenceService } from '../astrologer-presence/services/presence.service';
+import { presenceRepository } from '../astrologer-presence/repositories/presence.repository';
 import {
   computeAstrologerPermissions,
   normalizeApplicationStatus,
@@ -1129,11 +1130,23 @@ export class PartnerService {
 
   async updateConsultationSettings(
     userId: bigint,
-    input: ConsultationSettingsInput
+    input: ConsultationSettingsInput,
+    preloadedAstrologerId?: bigint
   ) {
-    const astrologer = await prisma.astrologers.findUnique({
-      where: { user_id: userId },
-    });
+    const [astrologer, precheckedActiveConsult] = await Promise.all([
+      prisma.astrologers.findUnique({
+        where: { user_id: userId },
+        include: {
+          astrologer_presence: true,
+          users_astrologers_user_idTousers: {
+            select: { user_id: true, status: true, is_active: true },
+          },
+        },
+      }),
+      preloadedAstrologerId && input.isOnline === true
+        ? presenceRepository.findActiveConsultation(preloadedAstrologerId)
+        : Promise.resolve(undefined),
+    ]);
     if (!astrologer) {
       throw new NotFoundError('Partner profile not found');
     }
@@ -1145,54 +1158,95 @@ export class PartnerService {
       );
     }
 
-    const updated = await prisma.astrologers.update({
-      where: { astrologer_id: astrologer.astrologer_id },
-      data: {
-        ...(input.chatRate !== undefined && { chat_rate: input.chatRate }),
-        ...(input.callRate !== undefined && { call_rate: input.callRate }),
-        ...(input.videoRate !== undefined && { video_rate: input.videoRate }),
-        ...(input.chatConsultationsEnabled !== undefined && {
-          chat_consultations_enabled: input.chatConsultationsEnabled,
-        }),
-        ...(input.audioConsultationsEnabled !== undefined && {
-          audio_consultations_enabled: input.audioConsultationsEnabled,
-        }),
-        ...(input.videoConsultationsEnabled !== undefined && {
-          video_consultations_enabled: input.videoConsultationsEnabled,
-        }),
-        ...(input.preferredShift !== undefined && {
-          preferred_shift: input.preferredShift,
-        }),
-        ...(input.isOnline !== undefined && { is_online: input.isOnline }),
-        updated_on: new Date(),
-      },
-    });
+    const activeConsult =
+      input.isOnline === true
+        ? precheckedActiveConsult !== undefined
+          ? precheckedActiveConsult
+          : await presenceRepository.findActiveConsultation(astrologer.astrologer_id)
+        : undefined;
 
-    if (input.isOnline === true) {
-      await presenceService
-        .goOnline(userId, {
-          deviceId: `partner-settings-${userId.toString()}`,
-          fallbackSessionId: `partner-settings-${userId.toString()}`,
-        })
-        .catch(() => undefined);
-    } else if (input.isOnline === false) {
-      await presenceService
-        .goOffline(userId, {
-          allDevices: true,
-          fallbackSessionId: `partner-settings-${userId.toString()}`,
-        })
-        .catch(() => undefined);
+    if (input.isOnline === true && activeConsult) {
+      throw new ConflictError(
+        'Cannot manually switch to ONLINE while an active consultation is in progress',
+        'ACTIVE_CONSULTATION_IN_PROGRESS'
+      );
     }
 
+    const hasSettingsFields =
+      input.chatRate !== undefined ||
+      input.callRate !== undefined ||
+      input.videoRate !== undefined ||
+      input.chatConsultationsEnabled !== undefined ||
+      input.audioConsultationsEnabled !== undefined ||
+      input.videoConsultationsEnabled !== undefined ||
+      input.preferredShift !== undefined;
+
+    const effectiveDeviceId = input.deviceId || `partner-settings-${userId.toString()}`;
+
+    const updateAstroPromise =
+      hasSettingsFields || input.isOnline === undefined
+        ? prisma.astrologers.update({
+            where: { astrologer_id: astrologer.astrologer_id },
+            data: {
+              ...(input.chatRate !== undefined && { chat_rate: input.chatRate }),
+              ...(input.callRate !== undefined && { call_rate: input.callRate }),
+              ...(input.videoRate !== undefined && { video_rate: input.videoRate }),
+              ...(input.chatConsultationsEnabled !== undefined && {
+                chat_consultations_enabled: input.chatConsultationsEnabled,
+              }),
+              ...(input.audioConsultationsEnabled !== undefined && {
+                audio_consultations_enabled: input.audioConsultationsEnabled,
+              }),
+              ...(input.videoConsultationsEnabled !== undefined && {
+                video_consultations_enabled: input.videoConsultationsEnabled,
+              }),
+              ...(input.preferredShift !== undefined && {
+                preferred_shift: input.preferredShift,
+              }),
+              ...(input.isOnline !== undefined && { is_online: input.isOnline }),
+              updated_on: new Date(),
+            },
+          })
+        : Promise.resolve(null);
+
+    const presencePromise =
+      input.isOnline === true
+        ? presenceService.goOnline(userId, {
+            deviceId: effectiveDeviceId,
+            fallbackSessionId: effectiveDeviceId,
+            preloadedAstro: astrologer,
+            precheckedActiveConsult: activeConsult ?? null,
+            skipAstrologersUpdate: hasSettingsFields,
+          })
+        : input.isOnline === false
+          ? presenceService.goOffline(userId, {
+              deviceId: effectiveDeviceId,
+              allDevices: true,
+              fallbackSessionId: effectiveDeviceId,
+              preloadedAstro: astrologer,
+              skipAstrologersUpdate: hasSettingsFields,
+            })
+          : Promise.resolve(null);
+
+    const [updated, presenceResult] = await Promise.all([updateAstroPromise, presencePromise]);
+    const finalRow = updated ?? astrologer;
+    const effectiveIsOnline =
+      presenceResult !== null
+        ? presenceResult.status === 'ONLINE' ||
+          presenceResult.status === 'BUSY' ||
+          presenceResult.status === 'ON_CHAT' ||
+          presenceResult.status === 'ON_CALL'
+        : Boolean(finalRow.is_online);
+
     return {
-      chatRate: Number(updated.chat_rate ?? 0),
-      callRate: Number(updated.call_rate ?? 0),
-      videoRate: Number(updated.video_rate ?? 0),
-      chatConsultationsEnabled: updated.chat_consultations_enabled ?? true,
-      audioConsultationsEnabled: updated.audio_consultations_enabled ?? true,
-      videoConsultationsEnabled: updated.video_consultations_enabled ?? true,
-      preferredShift: updated.preferred_shift ?? 'EVENING',
-      isOnline: Boolean(updated.is_online),
+      chatRate: Number(finalRow.chat_rate ?? 0),
+      callRate: Number(finalRow.call_rate ?? 0),
+      videoRate: Number(finalRow.video_rate ?? 0),
+      chatConsultationsEnabled: finalRow.chat_consultations_enabled ?? true,
+      audioConsultationsEnabled: finalRow.audio_consultations_enabled ?? true,
+      videoConsultationsEnabled: finalRow.video_consultations_enabled ?? true,
+      preferredShift: finalRow.preferred_shift ?? 'EVENING',
+      isOnline: effectiveIsOnline,
     };
   }
 

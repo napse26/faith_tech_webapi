@@ -2,6 +2,7 @@ import http from 'http';
 import { app } from './app';
 import { env } from './config/env';
 import { connectDatabase, disconnectDatabase } from './config/database';
+import { syncDbClockOffset } from './common/utils/db-clock';
 import { initRedis, disconnectRedis, onRedisReconnect } from './config/redis';
 import { logger } from './common/utils/logger';
 import { initSocketIO, closeSocketIO } from './realtime/socket';
@@ -14,6 +15,8 @@ async function bootstrap() {
     logger.info('Connecting to PostgreSQL database...');
     await connectDatabase();
     logger.info('Connected to PostgreSQL successfully.');
+    // Warm PostgreSQL clock-skew offset cache in background so getDbNow() is 0ms on hot paths
+    syncDbClockOffset().catch(() => {});
 
     // 2. Initialize Redis (enters controlled degraded mode if unavailable, never crashes)
     await initRedis();

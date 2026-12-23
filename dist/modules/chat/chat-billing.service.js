@@ -198,6 +198,8 @@ class ChatBillingService {
     }
     /**
      * Finalizes and settles a chat session.
+     * Enforces ceiling minute billing (e.g., 2m 01s -> 3 billable minutes) by debiting any
+     * unbilled started minutes before settlement so wallet ledger and session totals stay exact.
      * Updates duration, commission, astrologer earnings, and releases astrologer busy status.
      */
     async settleSession(sessionId, endReason, endedByUserId) {
@@ -209,7 +211,66 @@ class ChatBillingService {
         }
         const now = await (0, db_clock_1.getDbNow)();
         const ratePaise = Math.round(Number(session.rate_per_minute) * 100);
-        const billableMinutes = session.billable_minutes > 0 ? session.billable_minutes : (session.billing_started_at ? 1 : 0);
+        const rate = ratePaise / 100;
+        // Ceiling round-off to max started minute (e.g., 0:01..1:00 = 1m, 1:01..2:00 = 2m, 2:01..3:00 = 3m)
+        let currentBilledMinute = Math.max(Number(session.last_billed_minute ?? 0), Number(session.billable_minutes ?? 0));
+        if (session.billing_started_at &&
+            endReason !== 'INSUFFICIENT_FUNDS' &&
+            endReason !== 'BILLING_FAILURE') {
+            const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000));
+            const targetBillableMinutes = Math.max(1, Math.ceil(Math.max(1, elapsedSeconds) / 60));
+            if (targetBillableMinutes > currentBilledMinute) {
+                const MAX_FINAL_CATCHUP = 10;
+                const cappedTarget = Math.min(targetBillableMinutes, currentBilledMinute + MAX_FINAL_CATCHUP);
+                for (let nextMinute = currentBilledMinute + 1; nextMinute <= cappedTarget; nextMinute++) {
+                    const idempotencyKey = `chat:${session.chat_session_id}:minute:${nextMinute}`;
+                    const existingEntry = await database_1.prisma.chat_billing_entries.findUnique({
+                        where: { idempotency_key: idempotencyKey }
+                    });
+                    if (existingEntry) {
+                        currentBilledMinute = Math.max(currentBilledMinute, nextMinute);
+                        continue;
+                    }
+                    try {
+                        const walletBalance = await wallet_service_1.walletService.getBalance(session.customer_user_id);
+                        if (walletBalance.available_balance < rate) {
+                            logger_1.logger.warn({ sessionId, available_balance: walletBalance.available_balance, rate, nextMinute }, 'Insufficient balance for final ceiling minute during settlement; settling charged minutes only');
+                            break;
+                        }
+                        const referenceNo = `CHAT_M${nextMinute}_${session.chat_session_id.substring(0, 8).toUpperCase()}`;
+                        const debitResult = await wallet_service_1.walletService.debit({
+                            userId: session.customer_user_id,
+                            amount: rate,
+                            transactionType: 'CHAT_DEBIT',
+                            referenceNo,
+                            idempotencyKey,
+                            remarks: `Minute ${nextMinute} charge for chat consultation`
+                        });
+                        await database_1.prisma.chat_billing_entries.create({
+                            data: {
+                                chat_session_id: session.chat_session_id,
+                                minute_number: nextMinute,
+                                amount: rate,
+                                wallet_transaction_id: BigInt(debitResult.transactionId),
+                                status: 'CHARGED',
+                                idempotency_key: idempotencyKey,
+                                billed_at: now
+                            }
+                        });
+                        currentBilledMinute = nextMinute;
+                    }
+                    catch (debitErr) {
+                        if (debitErr?.code === 'P2002') {
+                            currentBilledMinute = Math.max(currentBilledMinute, nextMinute);
+                            continue;
+                        }
+                        logger_1.logger.warn({ err: debitErr?.message, sessionId, nextMinute }, 'Non-fatal error debiting final ceiling minute during settlement');
+                        break;
+                    }
+                }
+            }
+        }
+        const billableMinutes = currentBilledMinute > 0 ? currentBilledMinute : (session.billing_started_at ? 1 : 0);
         const grossPaise = billableMinutes * ratePaise;
         const grossAmount = grossPaise / 100;
         const commissionPercent = Number(session.commission_percentage ?? 20);
@@ -229,6 +290,7 @@ class ChatBillingService {
                     ended_at: now,
                     ended_by_user_id: endedByUserId,
                     end_reason: endReason,
+                    last_billed_minute: billableMinutes,
                     billable_minutes: billableMinutes,
                     gross_amount: grossAmount,
                     platform_commission: platformCommission,
@@ -240,33 +302,34 @@ class ChatBillingService {
                 return tx.chat_sessions.findUnique({ where: { chat_session_id: sessionId } });
             }
             const res = await tx.chat_sessions.findUnique({ where: { chat_session_id: sessionId } });
-            // 2. Release astrologer availability (executed strictly once thanks to claimed.count === 1)
-            await tx.astrologers.update({
-                where: { astrologer_id: session.astrologer_id },
-                data: {
-                    is_busy: false,
-                    total_chat_minutes: { increment: billableMinutes },
-                    total_earnings: { increment: astrologerEarning },
-                    total_consultations: { increment: 1 }
-                }
-            });
-            // 3. Create session event audit
-            await tx.chat_session_events.create({
-                data: {
-                    chat_session_id: sessionId,
-                    actor_user_id: endedByUserId,
-                    event_type: 'SESSION_COMPLETED',
-                    payload: {
-                        endReason,
-                        billableMinutes,
-                        grossAmount,
-                        astrologerEarning,
-                        platformCommission
+            // 2. Release astrologer availability & create audit event in parallel
+            await Promise.all([
+                tx.astrologers.update({
+                    where: { astrologer_id: session.astrologer_id },
+                    data: {
+                        is_busy: false,
+                        total_chat_minutes: { increment: billableMinutes },
+                        total_earnings: { increment: astrologerEarning },
+                        total_consultations: { increment: 1 }
                     }
-                }
-            });
+                }),
+                tx.chat_session_events.create({
+                    data: {
+                        chat_session_id: sessionId,
+                        actor_user_id: endedByUserId,
+                        event_type: 'SESSION_COMPLETED',
+                        payload: {
+                            endReason,
+                            billableMinutes,
+                            grossAmount,
+                            astrologerEarning,
+                            platformCommission
+                        }
+                    }
+                })
+            ]);
             return res;
-        });
+        }, { maxWait: 10000, timeout: 20000 });
         // Synchronize presence after chat session settlement (recalculates ONLINE / AWAY / OFFLINE)
         try {
             await presence_service_1.presenceService.onConsultationEnded({

@@ -14,7 +14,7 @@ class HeartbeatService {
      * Registers or refreshes an astrologer device session in both Redis and PostgreSQL.
      */
     async registerSession(params) {
-        const now = await (0, db_clock_1.getDbNow)();
+        const now = params.now || (await (0, db_clock_1.getDbNow)());
         const session = await presence_repository_1.presenceRepository.upsertConnectedDevice({
             astrologerId: params.astrologerId,
             deviceId: params.deviceId,
@@ -101,8 +101,8 @@ class HeartbeatService {
     /**
      * Disconnects all devices for an astrologer.
      */
-    async disconnectAllDevices(astrologerId) {
-        const now = await (0, db_clock_1.getDbNow)();
+    async disconnectAllDevices(astrologerId, preloadedNow) {
+        const now = preloadedNow || (await (0, db_clock_1.getDbNow)());
         await presence_repository_1.presenceRepository.disconnectAllDevices(astrologerId, now);
         await redis_presence_service_1.redisPresenceService.clearAllDevices(astrologerId);
         const prefix = `${astrologerId}:`;
