@@ -1291,20 +1291,25 @@ class PartnerService {
     async getDashboard(userId) {
         const astrologer = await database_1.prisma.astrologers.findUnique({
             where: { user_id: userId },
+            include: {
+                users_astrologers_user_idTousers: {
+                    select: { mobile_no: true },
+                },
+            },
         });
         if (!astrologer) {
             throw new app_error_1.NotFoundError('Partner profile not found');
         }
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
-        const [todayChatAgg, pendingRequestsCount, withdrawableBalance] = await Promise.all([
+        const [todayChatAgg, pendingRequestsCount, ongoingCount, completedTodayCount, cancelledTodayCount, upcomingAppointmentsCount, totalCompletedCount, distinctClients, lastWithdrawal, withdrawableBalance,] = await Promise.all([
             database_1.prisma.chat_sessions.aggregate({
                 where: {
                     astrologer_id: astrologer.astrologer_id,
                     status: 'COMPLETED',
                     ended_at: { gte: startOfToday },
                 },
-                _sum: { astrologer_earning: true },
+                _sum: { astrologer_earning: true, billable_minutes: true },
                 _count: { chat_session_id: true },
             }),
             database_1.prisma.chat_sessions.count({
@@ -1313,11 +1318,56 @@ class PartnerService {
                     status: 'PENDING',
                 },
             }),
+            database_1.prisma.chat_sessions.count({
+                where: {
+                    astrologer_id: astrologer.astrologer_id,
+                    status: 'ACTIVE',
+                },
+            }),
+            database_1.prisma.chat_sessions.count({
+                where: {
+                    astrologer_id: astrologer.astrologer_id,
+                    status: 'COMPLETED',
+                    ended_at: { gte: startOfToday },
+                },
+            }),
+            database_1.prisma.chat_sessions.count({
+                where: {
+                    astrologer_id: astrologer.astrologer_id,
+                    status: { in: ['CANCELLED', 'REJECTED', 'EXPIRED'] },
+                    requested_at: { gte: startOfToday },
+                },
+            }),
+            database_1.prisma.appointments.count({
+                where: {
+                    astrologer_id: astrologer.astrologer_id,
+                    status: { in: ['SCHEDULED', 'CONFIRMED', 'UPCOMING'] },
+                    appointment_date: { gte: new Date() },
+                },
+            }),
+            database_1.prisma.chat_sessions.count({
+                where: {
+                    astrologer_id: astrologer.astrologer_id,
+                    status: 'COMPLETED',
+                },
+            }),
+            database_1.prisma.chat_sessions.findMany({
+                where: { astrologer_id: astrologer.astrologer_id },
+                distinct: ['customer_user_id'],
+                select: { customer_user_id: true },
+            }),
+            database_1.prisma.astrologer_withdrawals.findFirst({
+                where: { astrologer_id: astrologer.astrologer_id },
+                orderBy: { requested_at: 'desc' },
+                select: { gross_amount: true, requested_at: true, processed_at: true, status: true },
+            }),
             this.computeWithdrawableBalance(astrologer.astrologer_id),
         ]);
         return {
             astrologerId: Number(astrologer.astrologer_id),
             displayName: astrologer.display_name,
+            mobileNumber: astrologer.users_astrologers_user_idTousers?.mobile_no ?? null,
+            profileImage: astrologer.profile_image ?? null,
             isVerified: Boolean(astrologer.is_verified),
             liveWelcomeAcknowledged: Boolean(astrologer.live_welcome_acknowledged),
             goLiveApproved: Boolean(astrologer.go_live_approved),
@@ -1333,16 +1383,37 @@ class PartnerService {
                 callRate: Number(astrologer.call_rate ?? 0),
                 videoRate: Number(astrologer.video_rate ?? 0),
             },
+            bookingOverview: {
+                newRequests: pendingRequestsCount,
+                waiting: astrologer.waiting_list_count ?? 0,
+                upcoming: upcomingAppointmentsCount,
+                ongoing: ongoingCount,
+                completed: completedTodayCount,
+                cancelled: cancelledTodayCount,
+            },
+            lastPayout: lastWithdrawal
+                ? {
+                    amount: Number(lastWithdrawal.gross_amount),
+                    date: lastWithdrawal.processed_at ?? lastWithdrawal.requested_at,
+                    status: lastWithdrawal.status,
+                }
+                : null,
             metrics: {
                 todaysEarnings: Number(todayChatAgg._sum.astrologer_earning ?? 0),
+                todaysDurationMinutes: Number(todayChatAgg._sum.billable_minutes ?? 0),
                 chatsToday: todayChatAgg._count.chat_session_id,
                 audioCallsToday: 0,
                 videoCallsToday: 0,
                 pendingRequestsCount,
                 withdrawableBalance,
                 totalEarnings: Number(astrologer.total_earnings ?? 0),
+                totalConsultations: astrologer.total_consultations ?? totalCompletedCount,
+                newClientsCount: distinctClients.length,
                 avgRating: Number(astrologer.avg_rating ?? 0),
                 totalReviews: astrologer.total_reviews ?? 0,
+                avgResponseTimeSeconds: astrologer.response_time_minutes
+                    ? astrologer.response_time_minutes * 60
+                    : null,
             },
         };
     }
@@ -1368,12 +1439,12 @@ class PartnerService {
             status: 'COMPLETED',
             ended_at: { gte: since },
         };
-        const [withdrawableBalance, totalCount, periodAgg, sessions] = await Promise.all([
+        const [withdrawableBalance, totalCount, periodAgg, sessions, lastWithdrawal, latestKyc] = await Promise.all([
             this.computeWithdrawableBalance(astrologer.astrologer_id),
             database_1.prisma.chat_sessions.count({ where }),
             database_1.prisma.chat_sessions.aggregate({
                 where,
-                _sum: { astrologer_earning: true },
+                _sum: { astrologer_earning: true, billable_minutes: true },
             }),
             database_1.prisma.chat_sessions.findMany({
                 where,
@@ -1384,13 +1455,43 @@ class PartnerService {
                 skip: (page - 1) * limit,
                 take: limit,
             }),
+            database_1.prisma.astrologer_withdrawals.findFirst({
+                where: { astrologer_id: astrologer.astrologer_id },
+                orderBy: { requested_at: 'desc' },
+                select: { gross_amount: true, requested_at: true, processed_at: true, status: true },
+            }),
+            database_1.prisma.astrologer_kyc.findFirst({
+                where: { astrologer_id: astrologer.astrologer_id },
+                orderBy: { created_on: 'desc' },
+                select: { bank_name: true, account_number: true },
+            }),
         ]);
+        const periodTotal = Number(periodAgg._sum.astrologer_earning ?? 0);
+        const totalDurationMinutes = Number(periodAgg._sum.billable_minutes ?? 0);
         return {
             currency: 'INR',
             withdrawableBalance,
             period,
-            periodTotal: Number(periodAgg._sum.astrologer_earning ?? 0),
+            periodTotal,
             periodSessionsCount: totalCount,
+            totalDurationMinutes,
+            serviceBreakdown: {
+                chat: periodTotal,
+                audio: 0,
+                video: 0,
+                paidQuestions: 0,
+                liveSession: 0,
+            },
+            lastPayout: lastWithdrawal
+                ? {
+                    amount: Number(lastWithdrawal.gross_amount),
+                    date: lastWithdrawal.processed_at ?? lastWithdrawal.requested_at,
+                    status: lastWithdrawal.status,
+                }
+                : null,
+            bankSummary: latestKyc?.bank_name
+                ? `${latestKyc.bank_name}${latestKyc.account_number ? ` ···· ${latestKyc.account_number.slice(-4)}` : ''}`
+                : null,
             credits: sessions.map((s) => ({
                 sessionId: s.chat_session_id,
                 clientName: s.customer?.full_name || 'Client',
@@ -1565,6 +1666,24 @@ class PartnerService {
             deepLink: n.deep_link,
             isRead: n.is_read,
             createdAt: n.created_at,
+        }));
+    }
+    async listSupportTickets(userId) {
+        const tickets = await database_1.prisma.support_tickets.findMany({
+            where: { user_id: userId },
+            orderBy: { created_at: 'desc' },
+            take: 25,
+        });
+        return tickets.map((t) => ({
+            ticketId: t.id,
+            ticketNumber: t.ticket_number,
+            category: t.category,
+            subject: t.subject,
+            description: t.description,
+            status: t.status,
+            priority: t.priority,
+            createdAt: t.created_at,
+            updatedAt: t.updated_at,
         }));
     }
     async createSupportTicket(userId, input) {

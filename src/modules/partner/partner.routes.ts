@@ -69,6 +69,7 @@ partnerRouter.post(
 partnerRouter.post('/application/final-submit', partnerController.submitFinalVerification);
 partnerRouter.post('/acknowledge-live', partnerController.acknowledgeLive);
 partnerRouter.get('/notifications', partnerController.listNotifications);
+partnerRouter.get('/support-tickets', partnerController.listSupportTickets);
 partnerRouter.post(
   '/support-tickets',
   validate({ body: createSupportTicketSchema }),

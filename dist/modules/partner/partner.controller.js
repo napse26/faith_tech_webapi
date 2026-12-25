@@ -202,6 +202,15 @@ exports.partnerController = {
             next(err);
         }
     },
+    async listSupportTickets(req, res, next) {
+        try {
+            const data = await partner_service_1.partnerService.listSupportTickets(req.user.userId);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Support tickets fetched', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
     async createSupportTicket(req, res, next) {
         try {
             const data = await partner_service_1.partnerService.createSupportTicket(req.user.userId, req.body);

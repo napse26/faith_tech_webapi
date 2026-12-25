@@ -29,6 +29,7 @@ partnerRouter.post('/kyc-bank/cancelled-cheque', (0, validate_1.validate)({ body
 partnerRouter.post('/application/final-submit', partner_controller_1.partnerController.submitFinalVerification);
 partnerRouter.post('/acknowledge-live', partner_controller_1.partnerController.acknowledgeLive);
 partnerRouter.get('/notifications', partner_controller_1.partnerController.listNotifications);
+partnerRouter.get('/support-tickets', partner_controller_1.partnerController.listSupportTickets);
 partnerRouter.post('/support-tickets', (0, validate_1.validate)({ body: partner_schemas_1.createSupportTicketSchema }), partner_controller_1.partnerController.createSupportTicket);
 // Live Partner Dashboard, Earnings, Withdrawals, Kundli & Calls (Strictly requires SELECTED/APPROVED + ACTIVE)
 partnerRouter.use(auth_middleware_1.requireSelectedAstrologer);
