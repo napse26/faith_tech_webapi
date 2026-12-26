@@ -23,6 +23,9 @@ import { birthDetailsRoutes } from './modules/birth-details/birth-details.routes
 import { userRoutes } from './modules/users/user.routes';
 import { customerRoutes } from './modules/customer/customer.routes';
 import { customerV1Router } from './modules/customer/customer-feature.routes';
+import { adminCustomersRoutes } from './modules/admin-customers/admin-customers.routes';
+import { adminDashboardRoutes } from './modules/admin-dashboard/admin-dashboard.routes';
+import { adminNotificationsRoutes } from './modules/notifications/admin-notifications.routes';
 import { astrologerRoutes } from './modules/astrologers/astrologer.routes';
 import { adminAstrologerRoutes } from './modules/astrologers/admin-astrologer.routes';
 import { poojaRoutes } from './modules/poojas/pooja.routes';
@@ -33,6 +36,8 @@ import {
   adminPoojaCategoryRoutes,
   adminPriestRoutes,
 } from './modules/poojas/admin-pooja-masters.routes';
+import { adminPoojaPresetsRoutes } from './modules/poojas/admin-pooja-presets.routes';
+import { adminPoojaReviewRoutes } from './modules/poojas/admin-pooja-reviews.routes';
 import { reviewRoutes } from './modules/reviews/review.routes';
 import { walletRoutes } from './modules/wallet/wallet.routes';
 import { paymentRoutes } from './modules/payments/payment.routes';
@@ -221,14 +226,19 @@ export function createApp(): Express {
   app.use('/api/v1/astrologers', astrologerRoutes);
   app.use('/api/v1/admin/astrologers', adminPresenceRoutes);
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);
+  app.use('/api/v1/admin/customers', adminCustomersRoutes);
+  app.use('/api/v1/admin/dashboard', adminDashboardRoutes);
+  app.use('/api/v1/admin/notifications', adminNotificationsRoutes);
   app.use('/api/v1/poojas', poojaRoutes);
   app.use('/api/v1/pooja-bookings', poojaBookingRoutes);
   app.use('/api/v1/bookings', bookingCancelRoutes);
   app.use('/api/v1/refunds', refundRoutes);
   app.use('/api/v1/admin/refunds', adminRefundRoutes);
+  app.use('/api/v1/admin/poojas/presets', adminPoojaPresetsRoutes);
   app.use('/api/v1/admin/poojas', adminPoojaRoutes);
   app.use('/api/v1/admin/pooja-bookings', adminPoojaBookingRoutes);
   app.use('/api/v1/admin/pooja-categories', adminPoojaCategoryRoutes);
+  app.use('/api/v1/admin/pooja-reviews', adminPoojaReviewRoutes);
   app.use('/api/v1/admin/priests', adminPriestRoutes);
   app.use('/api/v1', reviewRoutes);
   app.use('/api/v1/wallet', walletRoutes);

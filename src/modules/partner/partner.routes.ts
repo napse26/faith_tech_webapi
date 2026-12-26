@@ -104,5 +104,9 @@ partnerRouter.post(
   partnerController.endCallSession
 );
 
+// Push Notification Device Token Registration
+partnerRouter.post('/devices/token', partnerController.registerDeviceToken);
+partnerRouter.delete('/devices/token', partnerController.unregisterDeviceToken);
+
 export const mastersRoutes = mastersRouter;
 export const partnerRoutes = partnerRouter;

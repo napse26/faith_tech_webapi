@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { partnerService } from './partner.service';
+import { pushNotificationService } from '../notifications/push-notification.service';
 import { createSuccessResponse } from '../../common/types/api-response';
 
 export const partnerController = {
@@ -245,6 +246,35 @@ export const partnerController = {
         req.body
       );
       res.status(200).json(createSuccessResponse(data, 'Call session ended', req.traceId));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async registerDeviceToken(req: Request, res: Response, next: NextFunction) {
+    try {
+      const token = String(req.body?.token || req.body?.fcmToken || '').trim();
+      if (!token) {
+        res.status(400).json({ success: false, message: 'FCM token is required', data: null });
+        return;
+      }
+      await pushNotificationService.registerDeviceToken(req.user!.userId, {
+        token,
+        deviceType: req.body?.deviceType ? String(req.body.deviceType).toUpperCase() : 'ANDROID',
+        appVersion: req.body?.appVersion ? String(req.body.appVersion) : undefined,
+      });
+      res.status(200).json(createSuccessResponse({ registered: true }, 'Partner device token registered', req.traceId));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async unregisterDeviceToken(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawToken = req.query?.token ?? req.body?.token;
+      const token = rawToken ? String(rawToken) : undefined;
+      await pushNotificationService.unregisterDeviceToken(req.user!.userId, token);
+      res.status(200).json(createSuccessResponse({ unregistered: true }, 'Partner device token removed', req.traceId));
     } catch (err) {
       next(err);
     }

@@ -122,25 +122,82 @@ export const createPoojaSchema = z.object({
   instructions: z.string().optional(),
   supportedLanguages: z.array(z.string()).optional(),
   deliveryModes: z.array(z.string()).optional(),
-  templeName: z.string().max(200).optional(),
-  templeLocation: z.string().max(200).optional(),
-  imageUrl: z.string().url().max(500).optional(),
-  bannerUrl: z.string().url().max(500).optional(),
+  templeName: z.string().max(200).nullable().optional(),
+  templeLocation: z.string().max(200).nullable().optional(),
+  imageUrl: z.string().max(500).nullable().optional(),
+  bannerUrl: z.string().max(500).nullable().optional(),
   durationMinutes: z.number().int().positive().optional(),
   leadTimeHours: z.number().int().min(0).optional(),
   cancellationPolicy: z.string().optional(),
   cancellationCutoffHours: z.number().int().min(0).optional(),
   rescheduleCutoffHours: z.number().int().min(0).optional(),
-  status: z.enum(['DRAFT', 'PUBLISHED', 'INACTIVE', 'ARCHIVED']).default('DRAFT').optional(),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'HIDDEN', 'INACTIVE', 'ARCHIVED']).default('DRAFT').optional(),
   isFeatured: z.boolean().default(false).optional(),
   isScheduled: z.boolean().default(true).optional(),
-  tag: z.string().max(100).optional(),
+  tag: z.string().max(100).nullable().optional(),
   rating: z.number().min(1).max(5).optional(),
   totalReviews: z.number().int().min(0).optional(),
-  galleryImages: z.array(z.object({ url: z.string(), title: z.string() })).optional(),
-  includedItems: z.array(z.object({ icon: z.string(), title: z.string(), description: z.string() })).optional(),
-  primaryPriestId: z.string().uuid().optional(),
-  liveStreamingAvailable: z.boolean().default(true).optional()
+  galleryImages: z.array(z.object({ url: z.string(), title: z.string().optional().default('') })).optional(),
+  whyPerformItems: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        title: z.string().min(1),
+        description: z.string().optional().default(''),
+        iconKey: z.string().optional().default('shield'),
+      })
+    )
+    .optional(),
+  includedItems: z
+    .array(
+      z.object({
+        icon: z.string().optional().default('✨'),
+        title: z.string().min(1),
+        description: z.string().optional().default(''),
+      })
+    )
+    .optional(),
+  aboutMandir: z.string().nullable().optional(),
+  aboutBhagwan: z.string().nullable().optional(),
+  primaryPriestId: z.string().uuid().nullable().optional(),
+  liveStreamingAvailable: z.boolean().default(true).optional(),
+  packages: z
+    .array(
+      z.object({
+        packageId: z.string().uuid().optional(),
+        packageCode: z.string().optional().default('INDIVIDUAL'),
+        title: z.string().min(1).max(150),
+        description: z.string().nullable().optional(),
+        price: z.coerce.number().positive(),
+        discountPrice: z.coerce.number().positive().nullable().optional(),
+        durationMinutes: z.coerce.number().int().positive().optional(),
+        maxDevotees: z.coerce.number().int().positive().optional().default(1),
+        samagriIncluded: z.boolean().optional().default(true),
+        priestLevel: z.string().optional().default('SENIOR_ACHARYA'),
+        deliveryMode: z.string().optional().default('ONLINE'),
+      })
+    )
+    .optional(),
+  slots: z
+    .array(
+      z.object({
+        slotId: z.string().uuid().optional(),
+        slotDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        startTime: z.string().min(4).max(8),
+        endTime: z.string().min(4).max(8),
+        maxCapacity: z.coerce.number().int().positive().optional().default(10),
+      })
+    )
+    .optional(),
+  faqs: z
+    .array(
+      z.object({
+        faqId: z.string().uuid().optional(),
+        question: z.string().min(2).max(300),
+        answer: z.string().min(1),
+      })
+    )
+    .optional(),
 });
 
 export const updatePoojaSchema = createPoojaSchema.partial();

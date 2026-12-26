@@ -19,9 +19,10 @@ describe('T-0102: SLA-Sorted KYC Review Queue (24h/48h) & Masked KYC Detail', ()
     expect(computeKycSla(new Date(now - 50 * 3_600_000), now).slaStatus).toBe('BREACHED');
   });
 
-  it('getMissingMandatoryDocTypes checks ID_PROOF, PAN, BANK_PROOF/CANCELLED_CHEQUE, SELFIE', () => {
-    expect(getMissingMandatoryDocTypes(['ID_PROOF', 'PAN', 'CANCELLED_CHEQUE', 'SELFIE'])).toEqual([]);
-    expect(getMissingMandatoryDocTypes(['PAN'])).toEqual(['ID_PROOF', 'BANK_PROOF', 'SELFIE']);
+  it('getMissingMandatoryDocTypes checks BANK_PROOF/CANCELLED_CHEQUE (app-uploaded document)', () => {
+    expect(getMissingMandatoryDocTypes(['CANCELLED_CHEQUE'])).toEqual([]);
+    expect(getMissingMandatoryDocTypes(['BANK_PROOF'])).toEqual([]);
+    expect(getMissingMandatoryDocTypes(['PAN'])).toEqual(['CANCELLED_CHEQUE']);
   });
 
   it('listKycQueue sorts oldest pending first and computes slaSummary', async () => {

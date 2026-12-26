@@ -13,6 +13,7 @@ import { getSocketIO } from '../../realtime/socket';
 import { logger } from '../../common/utils/logger';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { astrologerPricingService } from '../astrologer-pricing/services/pricing.service';
+import { pushNotificationService } from '../notifications/push-notification.service';
 import { platformSettingsService } from '../settings/platform-settings.service';
 
 export class ChatService {
@@ -149,7 +150,7 @@ export class ChatService {
       }
     });
 
-    // 7. Emit Socket.IO notification to astrologer channel
+    // 7. Emit Socket.IO notification to astrologer channel + high-priority FCM wake-up push
     const io = getSocketIO();
     if (io) {
       io.to(`astrologer:${astrologer.astrologer_id}`).emit('chat:request:incoming', {
@@ -161,6 +162,18 @@ export class ChatService {
         timeout_seconds: 30
       });
     }
+
+    void pushNotificationService.sendToUser(astrologer.user_id, {
+      title: 'Incoming Consultation Request',
+      body: `${session.customer.full_name || 'A devotee'} wants to consult with you (₹${ratePerMinute}/min)`,
+      channelId: 'incoming_consultations',
+      priority: 'high',
+      data: {
+        type: 'INCOMING_CONSULTATION',
+        sessionId: session.chat_session_id,
+        mode: 'CHAT',
+      },
+    });
 
     return {
       chat_session_id: session.chat_session_id,
@@ -321,6 +334,17 @@ export class ChatService {
         rate_per_minute: rate
       });
     }
+
+    void pushNotificationService.sendToUser(session.customer_user_id, {
+      title: `${astro.display_name} accepted your request`,
+      body: 'Tap to join your live consultation now.',
+      channelId: 'consultations',
+      priority: 'high',
+      data: {
+        type: 'CONSULTATION_ACCEPTED',
+        sessionId,
+      },
+    });
 
     return {
       chat_session_id: updated.chat_session_id,
@@ -683,6 +707,24 @@ export class ChatService {
     if (io) {
       io.to(`chat:${sessionId}`).emit('chat:message:new', formatted);
     }
+
+    const recipientUserId =
+      senderUserId === session.customer_user_id
+        ? session.astrologers.user_id
+        : session.customer_user_id;
+    void pushNotificationService.sendToUser(recipientUserId, {
+      title:
+        senderUserId === session.customer_user_id
+          ? 'New message from Customer'
+          : `Message from ${session.astrologers.display_name}`,
+      body: formatted.message_text?.slice(0, 140) || 'Sent an attachment',
+      channelId: 'consultations',
+      priority: 'high',
+      data: {
+        type: 'CHAT_MESSAGE',
+        sessionId,
+      },
+    });
 
     return formatted;
   }

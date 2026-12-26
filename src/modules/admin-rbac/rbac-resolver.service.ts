@@ -1,4 +1,5 @@
 import { prisma } from '../../config/database';
+import { appCache } from '../../common/utils/cache';
 
 export interface AdminGroupSummary {
   id: string;
@@ -11,12 +12,18 @@ export interface ResolvedAdminRbac {
   permissions: string[];
 }
 
+export async function invalidateAdminPermissionsCache(userId: bigint): Promise<void> {
+  await appCache.del(`rbac:admin:${userId.toString()}`);
+}
+
 /**
  * Resolves all active RBAC permission groups and the deduplicated, sorted union
- * of permission keys for a given admin user_id.
+ * of permission keys for a given admin user_id (cached in Redis for 60s).
  */
 export async function resolveAdminPermissions(userId: bigint): Promise<ResolvedAdminRbac> {
-  const memberships = await prisma.admin_user_groups.findMany({
+  const cacheKey = `rbac:admin:${userId.toString()}`;
+  return appCache.getOrSet<ResolvedAdminRbac>(cacheKey, 60, async () => {
+    const memberships = await prisma.admin_user_groups.findMany({
     where: {
       user_id: userId,
       admin_groups: {
@@ -66,8 +73,9 @@ export async function resolveAdminPermissions(userId: bigint): Promise<ResolvedA
 
   groups.sort((a, b) => a.slug.localeCompare(b.slug));
 
-  return {
-    groups,
-    permissions: Array.from(permissionSet).sort(),
-  };
+    return {
+      groups,
+      permissions: Array.from(permissionSet).sort(),
+    };
+  });
 }

@@ -2,6 +2,7 @@ import { RefundMethod, RefundStatus } from '@prisma/client';
 import { getSocketIO } from '../../../realtime/socket';
 import { SOCKET_ROOMS } from '../../astrologer-presence/constants/presence.constants';
 import { logger } from '../../../common/utils/logger';
+import { pushNotificationService } from '../../notifications/push-notification.service';
 
 export const REFUND_NOTIFICATION_EVENTS = {
   SUBMITTED: 'refund:submitted',
@@ -48,6 +49,18 @@ export class RefundNotificationService {
       { customerId: params.customerId.toString(), event: params.event, refundId: params.refundId, status: params.status },
       'Dispatching refund status notification'
     );
+
+    void pushNotificationService.sendToUser(BigInt(params.customerId), {
+      title: 'Refund Status Update',
+      body: params.message,
+      channelId: 'alerts',
+      data: {
+        type: 'REFUND_UPDATE',
+        refundId: params.refundId,
+        bookingId: params.bookingId,
+        status: params.status,
+      },
+    });
 
     if (!io) return;
 

@@ -45,10 +45,7 @@ const EDITABLE_DRAFT_STATUSES = new Set([
 
 const SUBMITTABLE_STATUSES = new Set(['DRAFT', 'IN_PROGRESS', 'ACTION_REQUIRED']);
 
-function generateApplicationToken(): string {
-  const num = Math.floor(100000 + Math.random() * 900000);
-  return `#AP-${num}`;
-}
+import { withApplicationTokenRetry } from '../../common/utils/application-token';
 
 function maskAccountNumber(accountNumber?: string | null): string {
   if (!accountNumber || accountNumber.length < 4) return '••••';
@@ -565,10 +562,7 @@ export class PartnerService {
         ? new Date(input.dateOfBirth)
         : undefined;
 
-    const ensuredToken = existing?.application_token || generateApplicationToken();
-
-    const dataPayload = {
-      application_token: ensuredToken,
+    const basePayload = {
       ...(input.draftStep !== undefined && { draft_step: input.draftStep }),
       ...(input.displayName !== undefined && { display_name: input.displayName }),
       ...(input.legalName !== undefined && { legal_name: input.legalName }),
@@ -615,19 +609,28 @@ export class PartnerService {
       updated_on: new Date(),
     };
 
-    const astrologer = existing
-      ? await prisma.astrologers.update({
-          where: { astrologer_id: existing.astrologer_id },
-          data: dataPayload,
-        })
-      : await prisma.astrologers.create({
-          data: {
-            user_id: userId,
-            display_name: input.displayName || input.legalName || 'Partner',
-            onboarding_status: 'DRAFT',
-            ...dataPayload,
-          },
-        });
+    const astrologer = await withApplicationTokenRetry(
+      (ensuredToken) => {
+        const dataPayload = {
+          application_token: ensuredToken,
+          ...basePayload,
+        };
+        return existing
+          ? prisma.astrologers.update({
+              where: { astrologer_id: existing.astrologer_id },
+              data: dataPayload,
+            })
+          : prisma.astrologers.create({
+              data: {
+                user_id: userId,
+                display_name: input.displayName || input.legalName || 'Partner',
+                onboarding_status: 'DRAFT',
+                ...dataPayload,
+              },
+            });
+      },
+      { existingToken: existing?.application_token }
+    );
 
     if (input.specializationNames && input.specializationNames.length > 0) {
       const specs = await prisma.specializations.findMany({
@@ -675,7 +678,7 @@ export class PartnerService {
 
     return {
       astrologerId: Number(astrologer.astrologer_id),
-      applicationToken: ensuredToken,
+      applicationToken: astrologer.application_token,
       onboardingStatus: canonicalStatus,
       rawOnboardingStatus: astrologer.onboarding_status,
       draftStep: astrologer.draft_step,
@@ -802,37 +805,40 @@ export class PartnerService {
       );
     }
 
-    const token = astrologer.application_token || generateApplicationToken();
     const isResubmission = currentStatus === 'ACTION_REQUIRED';
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const saved = await tx.astrologers.update({
-        where: { astrologer_id: astrologer.astrologer_id },
-        data: {
-          application_token: token,
-          onboarding_status: 'SUBMITTED',
-          action_required_title: null,
-          action_required_fields: [],
-          submitted_at: new Date(),
-          updated_on: new Date(),
-        },
-      });
+    const updated = await withApplicationTokenRetry(
+      (token) =>
+        prisma.$transaction(async (tx) => {
+          const saved = await tx.astrologers.update({
+            where: { astrologer_id: astrologer.astrologer_id },
+            data: {
+              application_token: token,
+              onboarding_status: 'SUBMITTED',
+              action_required_title: null,
+              action_required_fields: [],
+              submitted_at: new Date(),
+              updated_on: new Date(),
+            },
+          });
 
-      await tx.astrologer_status_history.create({
-        data: {
-          astrologer_id: astrologer.astrologer_id,
-          from_status: currentStatus,
-          to_status: 'SUBMITTED',
-          actor_id: userId,
-          actor_role: 'ASTROLOGER',
-          reason: isResubmission
-            ? 'Partner updated requested details and resubmitted application'
-            : 'Partner submitted 5-step onboarding application',
-        },
-      });
+          await tx.astrologer_status_history.create({
+            data: {
+              astrologer_id: astrologer.astrologer_id,
+              from_status: currentStatus,
+              to_status: 'SUBMITTED',
+              actor_id: userId,
+              actor_role: 'ASTROLOGER',
+              reason: isResubmission
+                ? 'Partner updated requested details and resubmitted application'
+                : 'Partner submitted 5-step onboarding application',
+            },
+          });
 
-      return saved;
-    });
+          return saved;
+        }),
+      { existingToken: astrologer.application_token }
+    );
 
     const permissions = computeAstrologerPermissions({
       onboardingStatus: updated.onboarding_status,
@@ -843,7 +849,7 @@ export class PartnerService {
 
     return {
       astrologerId: Number(updated.astrologer_id),
-      applicationToken: token,
+      applicationToken: updated.application_token,
       onboardingStatus: 'SUBMITTED' as CanonicalApplicationStatus,
       rawOnboardingStatus: updated.onboarding_status,
       submittedAt: updated.submitted_at,
@@ -900,13 +906,14 @@ export class PartnerService {
     // Ensure application token always exists for submitted/in-progress display
     let applicationToken = astrologer.application_token;
     if (!applicationToken) {
-      applicationToken = generateApplicationToken();
-      await prisma.astrologers
-        .update({
+      const updatedTokenRow = await withApplicationTokenRetry((token) =>
+        prisma.astrologers.update({
           where: { astrologer_id: astrologer.astrologer_id },
-          data: { application_token: applicationToken },
+          data: { application_token: token },
+          select: { application_token: true },
         })
-        .catch(() => {});
+      ).catch(() => null);
+      applicationToken = updatedTokenRow?.application_token ?? null;
     }
 
     return {

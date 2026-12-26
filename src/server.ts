@@ -27,7 +27,11 @@ async function bootstrap() {
     await initSocketIO(server);
 
     // 4. Start background asynchronous workers (chat, billing, outbox, presence expiration & reconciliation)
-    startAllWorkers();
+    if (process.env.DISABLE_BACKGROUND_WORKERS === 'true') {
+      logger.info('Background workers disabled via DISABLE_BACKGROUND_WORKERS=true');
+    } else {
+      startAllWorkers();
+    }
 
     server.listen(env.PORT, '0.0.0.0', () => {
       logger.info(

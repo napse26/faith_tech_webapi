@@ -6,6 +6,7 @@ import {
   supabaseStorageService,
 } from '../../common/storage/supabase-storage.service';
 import { adminAuditService } from '../audit/admin-audit.service';
+import { pushNotificationService } from '../notifications/push-notification.service';
 import {
   maskAadhaar,
   maskBankAccount,
@@ -31,12 +32,9 @@ export function computeKycSla(
 export function getMissingMandatoryDocTypes(docTypes: string[]): string[] {
   const upper = new Set(docTypes.map((d) => d.toUpperCase()));
   const missing: string[] = [];
-  if (!upper.has('ID_PROOF')) missing.push('ID_PROOF');
-  if (!upper.has('PAN')) missing.push('PAN');
   if (!upper.has('BANK_PROOF') && !upper.has('CANCELLED_CHEQUE')) {
-    missing.push('BANK_PROOF');
+    missing.push('CANCELLED_CHEQUE');
   }
-  if (!upper.has('SELFIE')) missing.push('SELFIE');
   return missing;
 }
 
@@ -650,6 +648,8 @@ export class AdminKycService {
         where: { astrologer_id: astrologerId },
         data: {
           onboarding_status: 'SELECTED',
+          is_verified: true,
+          go_live_approved: true,
           go_live_approved_at: new Date(),
           updated_on: new Date(),
         },
@@ -677,6 +677,17 @@ export class AdminKycService {
         },
         tx
       );
+    });
+
+    void pushNotificationService.sendToUser(astrologer.user_id, {
+      title: 'You are approved to Go Live!',
+      body: 'Your KYC and documents are verified. You can now go online and accept consultations.',
+      channelId: 'alerts',
+      priority: 'high',
+      data: {
+        type: 'KYC_GO_LIVE',
+        astrologerId: astrologerId.toString(),
+      },
     });
 
     return {

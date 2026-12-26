@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { customerService } from './customer.service';
+import { pushNotificationService } from '../notifications/push-notification.service';
 import { createSuccessResponse } from '../../common/types/api-response';
 
 export class CustomerController {
@@ -580,6 +581,35 @@ export class CustomerController {
       res.status(200).json(
         createSuccessResponse(activity, 'Customer activity retrieved successfully', req.traceId)
       );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async registerDeviceToken(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const token = String(req.body?.token || req.body?.fcmToken || '').trim();
+      if (!token) {
+        res.status(400).json({ success: false, message: 'FCM token is required', data: null });
+        return;
+      }
+      await pushNotificationService.registerDeviceToken(req.user!.userId, {
+        token,
+        deviceType: req.body?.deviceType ? String(req.body.deviceType).toUpperCase() : 'ANDROID',
+        appVersion: req.body?.appVersion ? String(req.body.appVersion) : undefined,
+      });
+      res.status(200).json(createSuccessResponse({ registered: true }, 'Device token registered', req.traceId));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async unregisterDeviceToken(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const rawToken = req.query?.token ?? req.body?.token;
+      const token = rawToken ? String(rawToken) : undefined;
+      await pushNotificationService.unregisterDeviceToken(req.user!.userId, token);
+      res.status(200).json(createSuccessResponse({ unregistered: true }, 'Device token removed', req.traceId));
     } catch (error) {
       next(error);
     }

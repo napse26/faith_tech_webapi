@@ -18,6 +18,8 @@ import {
   adminRejectApplicationSchema,
   adminSuspendAstrologerSchema,
   adminUpdatePostApprovalSchema,
+  adminCreateAstrologerSchema,
+  adminMakePriestSchema,
   adminVerifyDocumentSchema
 } from './astrologer.schemas';
 
@@ -29,8 +31,14 @@ router.use(authenticateAdmin, auditAdminWrites('astrologers'));
 // KYC SLA Queue (must precede /:astrologerId)
 router.get('/kyc/queue', requirePermission('kyc.read'), adminKycController.listKycQueue);
 
-// List and view applications
+// List, create/invite, and view applications
 router.get('/', requirePermission('astrologers.read'), adminAstrologerController.listApplications);
+router.post(
+  '/',
+  requirePermission('astrologers.edit'),
+  validate({ body: adminCreateAstrologerSchema }),
+  adminAstrologerController.createAstrologer
+);
 router.get('/:astrologerId', requirePermission('astrologers.read'), adminAstrologerController.getApplicationDetails);
 router.get('/:astrologerId/kyc', requirePermission('kyc.read'), adminKycController.getMaskedKycDetail);
 router.get('/:astrologerId/audit-history', requirePermission('astrologers.read'), adminAstrologerController.getAuditHistory);
@@ -94,6 +102,12 @@ router.post(
   '/:astrologerId/reactivate',
   requirePermission('astrologers.suspend'),
   adminAstrologerController.reactivateAstrologer
+);
+router.post(
+  '/:astrologerId/make-priest',
+  requirePermission('astrologers.edit'),
+  validate({ body: adminMakePriestSchema }),
+  adminAstrologerController.makePriest
 );
 
 // Document verification & audited signed-URL / unmasked KYC viewer

@@ -24,6 +24,7 @@ router.use(authenticateAdmin, auditAdminWrites('poojas'));
 
 // Catalog Management
 router.get('/', requirePermission('poojas.read'), adminPoojaController.listPoojas);
+router.get('/:poojaId', requirePermission('poojas.read'), adminPoojaController.getPoojaDetail);
 router.post('/', requirePermission('poojas.manage'), validate({ body: createPoojaSchema }), adminPoojaController.createPooja);
 router.put('/:poojaId', requirePermission('poojas.manage'), validate({ body: updatePoojaSchema }), adminPoojaController.updatePooja);
 router.patch('/:poojaId/status', requirePermission('poojas.manage'), adminPoojaController.setPoojaStatus);

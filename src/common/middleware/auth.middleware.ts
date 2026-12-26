@@ -3,6 +3,7 @@ import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
 import { logger } from '../utils/logger';
+import { appCache } from '../utils/cache';
 import { resolveAdminPermissions } from '../../modules/admin-rbac/rbac-resolver.service';
 import { assertAccountCanAuthenticate } from '../../modules/astrologer-auth/astrologer-eligibility';
 import {
@@ -140,49 +141,78 @@ export async function authenticate(
     }
 
     const userId = BigInt(payload.sub);
+    const sessionCacheKey = `auth:session:${payload.sid}:${payload.sub}`;
 
-    // Parallelize session revocation check and user+roles lookup (cuts 1 full DB round-trip per auth request)
-    const [session, user] = await Promise.all([
-      prisma.user_sessions.findUnique({
-        where: { id: payload.sid },
-        select: { id: true, revoked_at: true, expires_at: true }
-      }),
-      prisma.users.findUnique({
-        where: { user_id: userId },
-        select: {
-          user_id: true,
-          mobile_no: true,
-          status: true,
-          is_active: true,
-          user_roles: {
-            orderBy: { user_role_id: 'asc' },
+    interface CachedAuthContext {
+      sessionId: string;
+      expiresAt: string;
+      revoked: boolean;
+      userId: string;
+      mobileNo: string;
+      status: string | null;
+      isActive: boolean | null;
+      roles: string[];
+    }
+
+    let cacheMiss = false;
+    const authCtx = await appCache.getOrSet<CachedAuthContext | null>(
+      sessionCacheKey,
+      30,
+      async () => {
+        cacheMiss = true;
+        const [session, user] = await Promise.all([
+          prisma.user_sessions.findUnique({
+            where: { id: payload.sid },
+            select: { id: true, revoked_at: true, expires_at: true }
+          }),
+          prisma.users.findUnique({
+            where: { user_id: userId },
             select: {
-              roles: {
-                select: { role_name: true }
+              user_id: true,
+              mobile_no: true,
+              status: true,
+              is_active: true,
+              user_roles: {
+                orderBy: { user_role_id: 'asc' },
+                select: {
+                  roles: {
+                    select: { role_name: true }
+                  }
+                }
               }
             }
-          }
-        }
-      })
-    ]);
+          })
+        ]);
 
-    if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
+        if (!session || !user) return null;
+
+        return {
+          sessionId: session.id,
+          expiresAt: session.expires_at.toISOString(),
+          revoked: session.revoked_at !== null,
+          userId: user.user_id.toString(),
+          mobileNo: user.mobile_no,
+          status: user.status,
+          isActive: user.is_active,
+          roles: user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[]
+        };
+      }
+    );
+
+    if (!authCtx || authCtx.revoked || new Date(authCtx.expiresAt) < new Date()) {
       next(new UnauthorizedError('Session has been revoked or expired', 'SESSION_REVOKED'));
       return;
     }
 
-    // Touch session activity asynchronously
-    prisma.user_sessions.update({
-      where: { id: session.id },
-      data: { last_active_at: new Date() }
-    }).catch(() => {});
-
-    if (!user) {
-      next(new UnauthorizedError('User account not found', 'USER_NOT_FOUND'));
-      return;
+    // Touch session activity only on cache miss (once per 30s) to avoid remote DB write per request
+    if (cacheMiss) {
+      prisma.user_sessions.update({
+        where: { id: authCtx.sessionId },
+        data: { last_active_at: new Date() }
+      }).catch(() => {});
     }
 
-    const accountStatus = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+    const accountStatus = authCtx.status || (authCtx.isActive ? 'ACTIVE' : 'INACTIVE');
 
     if (accountStatus === 'BLOCKED') {
       next(new ForbiddenError('Account has been blocked', 'ACCOUNT_BLOCKED'));
@@ -194,7 +224,7 @@ export async function authenticate(
       return;
     }
 
-    const userRoles = user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[];
+    const userRoles = authCtx.roles;
 
     if (userRoles.length === 0) {
       next(new ForbiddenError('User account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED'));
@@ -202,10 +232,10 @@ export async function authenticate(
     }
 
     req.user = {
-      id: user.user_id.toString(),
-      userId: user.user_id,
+      id: authCtx.userId,
+      userId: BigInt(authCtx.userId),
       sessionId: payload.sid,
-      mobileNumber: user.mobile_no,
+      mobileNumber: authCtx.mobileNo,
       role: userRoles[0],
       roles: userRoles,
       status: accountStatus,

@@ -116,6 +116,11 @@ const envSchema = z.object({
     .transform((v) => (v ? Number(v) : 3600))
     .default('3600'),
 
+  FIREBASE_SERVICE_ACCOUNT_PATH: z.string().optional().default(''),
+  FIREBASE_PROJECT_ID: z.string().optional().default(''),
+  FIREBASE_CLIENT_EMAIL: z.string().optional().default(''),
+  FIREBASE_PRIVATE_KEY: z.string().optional().default(''),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 

@@ -163,3 +163,55 @@ export const adminUpdatePostApprovalSchema = z.object({
   rateTierLabel: z.string().max(60).nullable().optional(),
   adminNotes: z.string().max(2000).nullable().optional(),
 });
+
+export const adminCreateAstrologerSchema = z.object({
+  displayName: z.string().min(2).max(200),
+  mobileNumber: z.string().min(10).max(20),
+  legalName: z.string().max(200).optional(),
+  email: z.string().email().max(200).optional(),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional(),
+  dateOfBirth: z.string().max(30).optional(),
+  city: z.string().max(100).optional(),
+  state: z.string().max(100).optional(),
+  country: z.string().max(100).optional(),
+  astrologyTradition: z.string().max(100).optional(),
+  experienceYears: z.number().int().min(0).max(80).optional(),
+  learningSource: z.string().max(100).optional(),
+  qualification: z.string().max(500).optional(),
+  instituteOrGuruName: z.string().max(200).optional(),
+  aboutMe: z.string().max(2000).optional(),
+  profileImage: z.string().url().max(500).optional(),
+  instagramUrl: z.string().url().max(500).optional(),
+  youtubeUrl: z.string().url().max(500).optional(),
+  dailyHoursAvailable: z.number().int().min(1).max(24).optional(),
+  preferredShift: z.enum(['MORNING', 'AFTERNOON', 'EVENING', 'NIGHT']).optional(),
+  hasFullTimeJob: z.boolean().optional(),
+  activeOnAnotherApp: z.boolean().optional(),
+  chatConsultationsEnabled: z.boolean().optional(),
+  audioConsultationsEnabled: z.boolean().optional(),
+  videoConsultationsEnabled: z.boolean().optional(),
+  chatRate: z.number().min(0).optional(),
+  callRate: z.number().min(0).optional(),
+  videoRate: z.number().min(0).optional(),
+  commissionPercentage: z.number().min(0).max(100).optional(),
+  rateTierLabel: z.string().max(30).optional(),
+  isFeatured: z.boolean().optional(),
+  isRecommended: z.boolean().optional(),
+  adminNotes: z.string().max(2000).optional(),
+  topSpecialties: z.array(z.string().min(1).max(100)).optional(),
+  specializationNames: z.array(z.string().min(1).max(100)).optional(),
+  languageNames: z.array(z.string().min(1).max(100)).optional(),
+  mode: z.enum(['DIRECT_LIVE', 'INVITE_POST_SELECTION']).default('INVITE_POST_SELECTION'),
+});
+
+export type AdminCreateAstrologerDto = z.infer<typeof adminCreateAstrologerSchema>;
+
+export const adminMakePriestSchema = z.object({
+  templeAffiliation: z.string().max(200).optional(),
+  qualification: z.string().max(200).optional(),
+  experienceYears: z.number().int().min(0).max(80).optional(),
+  city: z.string().max(120).optional(),
+  verifiedSinceYear: z.number().int().min(1950).max(2100).optional(),
+});
+
+export type AdminMakePriestDto = z.infer<typeof adminMakePriestSchema>;

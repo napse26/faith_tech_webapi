@@ -37,6 +37,29 @@ export class AdminAstrologerController {
     }
   }
 
+  async createAstrologer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await astrologerService.adminCreateAstrologer(req.user!.userId, req.body);
+      res.status(201).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async makePriest(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminMakePriest(astrologerId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async requestChanges(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const astrologerId = BigInt(req.params.astrologerId as string);
