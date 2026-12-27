@@ -30,14 +30,17 @@ jest.mock('../../src/config/database', () => ({
       groupBy: jest.fn(),
       findMany: jest.fn(),
     },
-    chat_sessions: { count: jest.fn(), findMany: jest.fn() },
+    chat_sessions: { count: jest.fn(), findMany: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
     consultation_billing_sessions: { findMany: jest.fn(), findFirst: jest.fn() },
-    pooja_bookings: { count: jest.fn(), findMany: jest.fn() },
+    pooja_bookings: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     common_reviews: { count: jest.fn(), findMany: jest.fn() },
     support_tickets: { count: jest.fn(), findMany: jest.fn() },
     referrals: { count: jest.fn(), findMany: jest.fn() },
     wallet_transactions: { findMany: jest.fn() },
-    payment_orders: { findMany: jest.fn() },
+    wallet_credit_lots: { findMany: jest.fn() },
+    wallet_adjustments: { findMany: jest.fn() },
+    wallet_refund_requests: { findMany: jest.fn() },
+    payment_orders: { findMany: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
     admin_audit_logs: { findMany: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -95,6 +98,13 @@ describe('AdminCustomersService', () => {
         },
       },
     ]);
+    mockPrisma.payment_orders.groupBy.mockResolvedValue([
+      { user_id: BigInt(42), _sum: { base_amount: 500, amount: 500 } },
+    ]);
+    mockPrisma.chat_sessions.groupBy.mockResolvedValue([
+      { customer_user_id: BigInt(42), _sum: { gross_amount: 249.5 } },
+    ]);
+    mockPrisma.pooja_bookings.findMany.mockResolvedValue([]);
     mockPrisma.users.groupBy.mockResolvedValue([
       { status: 'ACTIVE', _count: { _all: 1 } },
     ]);

@@ -119,6 +119,7 @@ export class AdminCustomersService {
           },
           wallets: {
             select: {
+              wallet_id: true,
               balance: true,
               held_balance: true,
               status: true,
@@ -157,11 +158,65 @@ export class AdminCustomersService {
       statusCounts.ALL += row._count._all;
     }
 
+    const userIds = users.map((u) => u.user_id);
+    const [paidOrdersByUser, chatsByUser, poojasByUser] = await Promise.all([
+      userIds.length > 0
+        ? prisma.payment_orders.groupBy({
+            by: ['user_id'],
+            where: { user_id: { in: userIds }, status: 'SUCCESS' },
+            _sum: { base_amount: true, amount: true },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.chat_sessions.groupBy({
+            by: ['customer_user_id'],
+            where: {
+              customer_user_id: { in: userIds },
+              status: { in: ['COMPLETED', 'ENDED'] },
+            },
+            _sum: { gross_amount: true },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.pooja_bookings.findMany({
+            where: {
+              user_id: { in: userIds },
+              status: { in: ['CONFIRMED', 'PRIEST_ASSIGNED', 'IN_PROGRESS', 'COMPLETED'] },
+            },
+            select: { user_id: true, price_snapshot: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const rechargeMap = new Map(
+      paidOrdersByUser.map((r) => [
+        String(r.user_id),
+        toPaise(r._sum.base_amount ?? r._sum.amount ?? 0),
+      ])
+    );
+    const spentMap = new Map<string, number>();
+    for (const c of chatsByUser) {
+      const k = String(c.customer_user_id);
+      spentMap.set(k, (spentMap.get(k) ?? 0) + toPaise(c._sum.gross_amount ?? 0));
+    }
+    for (const b of poojasByUser) {
+      const k = String(b.user_id);
+      const snap = (b.price_snapshot ?? {}) as Record<string, unknown>;
+      spentMap.set(
+        k,
+        (spentMap.get(k) ?? 0) + toPaise(snap.totalPrice ?? snap.total_amount ?? snap.amount ?? 0)
+      );
+    }
+
     const items = users.map((u) => {
       const walletBalance = u.wallets?.balance ?? u.wallet_balance ?? 0;
       const details = u.customer_details_customer_details_user_idTousers;
+      const uid = String(u.user_id);
+      const totalRechargePaise =
+        rechargeMap.get(uid) ?? toPaise(details?.total_recharge ?? 0);
+      const totalSpentPaise = spentMap.get(uid) ?? toPaise(details?.total_spent ?? 0);
       return {
-        userId: String(u.user_id),
+        userId: uid,
         fullName: u.full_name ?? null,
         email: u.email ?? null,
         mobileNo: u.mobile_no,
@@ -172,8 +227,8 @@ export class AdminCustomersService {
         isEmailVerified: Boolean(u.is_email_verified),
         walletBalanceInr: paiseToInr(toPaise(walletBalance)),
         walletStatus: u.wallets?.status ?? 'ACTIVE',
-        totalRechargeInr: paiseToInr(toPaise(details?.total_recharge ?? 0)),
-        totalSpentInr: paiseToInr(toPaise(details?.total_spent ?? 0)),
+        totalRechargeInr: paiseToInr(totalRechargePaise),
+        totalSpentInr: paiseToInr(totalSpentPaise),
         preferredLanguage: details?.preferred_language ?? null,
         consultationsCount: u._count.chat_sessions_customer,
         poojaBookingsCount: u._count.pooja_bookings,
@@ -217,7 +272,11 @@ export class AdminCustomersService {
           },
         },
         customer_preferences: true,
-        wallets: true,
+        wallets: {
+          include: {
+            wallet_accounts: true,
+          },
+        },
         kundli_profiles: {
           where: { deleted_at: null },
           orderBy: [{ is_default: 'desc' }, { created_on: 'desc' }],
@@ -300,6 +359,9 @@ export class AdminCustomersService {
       refundsCount,
       referralsCount,
       activeHoldsCount,
+      paidOrdersAgg,
+      completedChatsAgg,
+      confirmedPoojasList,
     ] = await Promise.all([
       prisma.chat_sessions.count({ where: { customer_user_id: userId } }),
       prisma.pooja_bookings.count({ where: { user_id: userId } }),
@@ -309,10 +371,45 @@ export class AdminCustomersService {
       prisma.referrals.count({ where: { referrer_user_id: userId } }),
       user.wallets
         ? prisma.wallet_holds.count({
-            where: { wallet_id: user.wallets.wallet_id, status: 'ACTIVE' },
+            where: { wallet_id: user.wallets.wallet_id, status: { in: ['HELD', 'ACTIVE'] } },
           })
         : Promise.resolve(0),
+      prisma.payment_orders.aggregate({
+        where: { user_id: userId, status: 'SUCCESS' },
+        _sum: { base_amount: true, amount: true },
+      }),
+      prisma.chat_sessions.aggregate({
+        where: { customer_user_id: userId, status: { in: ['COMPLETED', 'ENDED'] } },
+        _sum: { gross_amount: true },
+      }),
+      prisma.pooja_bookings.findMany({
+        where: {
+          user_id: userId,
+          status: { in: ['CONFIRMED', 'PRIEST_ASSIGNED', 'IN_PROGRESS', 'COMPLETED'] },
+        },
+        select: { price_snapshot: true },
+      }),
     ]);
+
+    const realRechargePaise = toPaise(
+      paidOrdersAgg._sum.base_amount ?? paidOrdersAgg._sum.amount ?? 0
+    );
+    let realSpentPaise = toPaise(completedChatsAgg._sum.gross_amount ?? 0);
+    for (const pb of confirmedPoojasList) {
+      const snap = (pb.price_snapshot ?? {}) as Record<string, unknown>;
+      realSpentPaise += toPaise(snap.totalPrice ?? snap.total_amount ?? snap.amount ?? 0);
+    }
+
+    const walletAccounts = user.wallets?.wallet_accounts ?? [];
+    const realAccountPaise = toPaise(
+      walletAccounts.find((a) => a.account_type === 'REAL')?.balance ?? 0
+    );
+    const promoAccountPaise = toPaise(
+      walletAccounts.find((a) => a.account_type === 'PROMOTIONAL')?.balance ?? 0
+    );
+    const refundAccountPaise = toPaise(
+      walletAccounts.find((a) => a.account_type === 'REFUND')?.balance ?? 0
+    );
 
     const details = user.customer_details_customer_details_user_idTousers;
     const activeSessions = user.user_sessions.filter(
@@ -358,8 +455,13 @@ export class AdminCustomersService {
       walletBalanceInr: paiseToInr(toPaise(walletBalance)),
       heldBalanceInr: paiseToInr(toPaise(user.wallets?.held_balance ?? 0)),
       walletStatus: user.wallets?.status ?? 'ACTIVE',
-      totalRechargeInr: paiseToInr(toPaise(details?.total_recharge ?? 0)),
-      totalSpentInr: paiseToInr(toPaise(details?.total_spent ?? 0)),
+      walletAccounts: {
+        realInr: paiseToInr(realAccountPaise),
+        promotionalInr: paiseToInr(promoAccountPaise),
+        refundInr: paiseToInr(refundAccountPaise),
+      },
+      totalRechargeInr: paiseToInr(realRechargePaise || toPaise(details?.total_recharge ?? 0)),
+      totalSpentInr: paiseToInr(realSpentPaise || toPaise(details?.total_spent ?? 0)),
       activeHoldsCount,
       kundliProfilesCount: user.kundli_profiles.length,
       activeSessionsCount: activeSessions.length,
@@ -492,6 +594,10 @@ export class AdminCustomersService {
       refunds,
       referrals,
       auditLogs,
+      walletHolds,
+      walletCreditLots,
+      walletAdjustments,
+      walletRefundRequests,
     ] = await Promise.all([
       prisma.chat_sessions.findMany({
         where: { customer_user_id: userId },
@@ -569,6 +675,29 @@ export class AdminCustomersService {
         where: { entity_type: 'CUSTOMER', entity_id: String(userId) },
         orderBy: { created_at: 'desc' },
         take: 30,
+      }),
+      prisma.wallet_holds.findMany({
+        where: { wallets: { user_id: userId } },
+        orderBy: { created_at: 'desc' },
+        take: 20,
+      }),
+      prisma.wallet_credit_lots.findMany({
+        where: { wallets: { user_id: userId } },
+        orderBy: { created_at: 'desc' },
+        take: 20,
+      }),
+      prisma.wallet_adjustments.findMany({
+        where: { wallets: { user_id: userId } },
+        orderBy: { created_at: 'desc' },
+        take: 20,
+        include: {
+          admin_user: { select: { user_id: true, full_name: true, email: true } },
+        },
+      }),
+      prisma.wallet_refund_requests.findMany({
+        where: { user_id: userId },
+        orderBy: { created_at: 'desc' },
+        take: 20,
       }),
     ]);
 
@@ -696,6 +825,45 @@ export class AdminCustomersService {
         beforeJson: a.before_json,
         afterJson: a.after_json,
         createdAt: a.created_at.toISOString(),
+      })),
+      walletHolds: walletHolds.map((h) => ({
+        holdId: h.hold_id,
+        holdReference: h.hold_reference,
+        consultationId: h.consultation_id ?? null,
+        amountInr: paiseToInr(toPaise(h.amount)),
+        capturedAmountInr: paiseToInr(toPaise(h.captured_amount)),
+        releasedAmountInr: paiseToInr(toPaise(h.released_amount)),
+        status: h.status,
+        reason: h.reason ?? null,
+        expiresAt: h.expires_at ? h.expires_at.toISOString() : null,
+        createdAt: h.created_at.toISOString(),
+      })),
+      walletCreditLots: walletCreditLots.map((l) => ({
+        lotId: l.lot_id,
+        accountType: l.account_type,
+        lotReference: l.lot_reference,
+        initialAmountInr: paiseToInr(toPaise(l.initial_amount)),
+        remainingAmountInr: paiseToInr(toPaise(l.remaining_amount)),
+        status: l.status,
+        expiresAt: l.expires_at ? l.expires_at.toISOString() : null,
+        createdAt: l.created_at.toISOString(),
+      })),
+      walletAdjustments: walletAdjustments.map((adj) => ({
+        adjustmentId: adj.adjustment_id,
+        accountType: adj.account_type,
+        adjustmentType: adj.adjustment_type,
+        amountInr: paiseToInr(toPaise(adj.amount)),
+        reason: adj.reason,
+        adminName: adj.admin_user?.full_name ?? adj.admin_user?.email ?? `Admin #${String(adj.admin_user_id)}`,
+        createdAt: adj.created_at.toISOString(),
+      })),
+      walletRefundRequests: walletRefundRequests.map((wr) => ({
+        refundRequestId: wr.refund_request_id,
+        amountInr: paiseToInr(toPaise(wr.amount)),
+        reason: wr.reason,
+        status: wr.status,
+        adminRemarks: wr.admin_remarks ?? null,
+        createdAt: wr.created_at.toISOString(),
       })),
     };
   }
@@ -1119,7 +1287,7 @@ export class AdminCustomersService {
       walletIds.length > 0
         ? prisma.wallet_holds.groupBy({
             by: ['wallet_id'],
-            where: { wallet_id: { in: walletIds }, status: 'ACTIVE' },
+            where: { wallet_id: { in: walletIds }, status: { in: ['HELD', 'ACTIVE'] } },
             _count: { _all: true },
           })
         : Promise.resolve([]),
@@ -1211,7 +1379,10 @@ export class AdminCustomersService {
     const [openHoldsCount, pendingRefundsCount] = await Promise.all([
       reqRow.users?.wallets?.wallet_id
         ? prisma.wallet_holds.count({
-            where: { wallet_id: reqRow.users.wallets.wallet_id, status: 'ACTIVE' },
+            where: {
+              wallet_id: reqRow.users.wallets.wallet_id,
+              status: { in: ['HELD', 'ACTIVE'] },
+            },
           })
         : Promise.resolve(0),
       prisma.booking_refund_requests.count({
