@@ -2,13 +2,15 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.paymentGatewayRefundService = exports.PaymentGatewayRefundService = void 0;
 const logger_1 = require("../../../common/utils/logger");
+const razorpay_client_1 = require("../../../integrations/razorpay/razorpay.client");
 /**
- * Payment Gateway Refund adapter (original-source refund workflow).
- * Uses idempotency keys to guarantee the same refund is never submitted twice.
+ * Payment Gateway Refund adapter (Razorpay original-source refund workflow).
+ * Fails closed when Razorpay is unconfigured or paymentId is invalid — never fabricates refund IDs (G-07).
  */
 class PaymentGatewayRefundService {
     async submitRefundToOriginalSource(input) {
-        if (!input.paymentId || input.paymentId.trim().length === 0) {
+        const paymentId = (input.paymentId || '').trim();
+        if (!paymentId) {
             return {
                 submitted: false,
                 gatewayRefundId: null,
@@ -17,32 +19,81 @@ class PaymentGatewayRefundService {
                 provider: 'RAZORPAY'
             };
         }
-        // Controlled simulation hook for integration tests verifying gateway failure handling
-        if (input.paymentId.toUpperCase().includes('FAIL_GATEWAY')) {
-            logger_1.logger.warn({ bookingId: input.bookingId, paymentId: input.paymentId }, 'Simulated payment gateway refund submission failure');
+        if (!paymentId.startsWith('pay_')) {
             return {
                 submitted: false,
                 gatewayRefundId: null,
                 status: 'FAILED',
-                failureReason: 'Payment gateway temporarily rejected refund request',
+                failureReason: `Invalid Razorpay payment ID "${paymentId}" for bank refund`,
                 provider: 'RAZORPAY'
             };
         }
-        const gatewayRefundId = `rfnd_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-        logger_1.logger.info({
-            bookingId: input.bookingId,
-            paymentId: input.paymentId,
-            amount: input.amount,
-            currency: input.currency,
-            idempotencyKey: input.idempotencyKey,
-            gatewayRefundId
-        }, 'Submitted bank refund to original payment source');
-        return {
-            submitted: true,
-            gatewayRefundId,
-            status: 'PROCESSING',
-            provider: 'RAZORPAY'
-        };
+        if (!(0, razorpay_client_1.isRazorpayConfigured)()) {
+            logger_1.logger.error({ bookingId: input.bookingId, paymentId }, 'Razorpay refund failed closed: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET not configured');
+            return {
+                submitted: false,
+                gatewayRefundId: null,
+                status: 'FAILED',
+                failureReason: 'Razorpay gateway is not configured for bank refunds',
+                provider: 'RAZORPAY'
+            };
+        }
+        const amountPaise = Math.round(Number(input.amount) * 100);
+        if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+            return {
+                submitted: false,
+                gatewayRefundId: null,
+                status: 'FAILED',
+                failureReason: 'Refund amount must be greater than zero',
+                provider: 'RAZORPAY'
+            };
+        }
+        try {
+            const razorpay = (0, razorpay_client_1.getRazorpayClient)();
+            const rzpRefund = await razorpay.payments.refund(paymentId, {
+                amount: amountPaise,
+                notes: {
+                    bookingId: input.bookingId,
+                    idempotencyKey: input.idempotencyKey,
+                    ...(input.reason ? { reason: input.reason.slice(0, 200) } : {})
+                }
+            });
+            if (!rzpRefund || !rzpRefund.id) {
+                return {
+                    submitted: false,
+                    gatewayRefundId: null,
+                    status: 'FAILED',
+                    failureReason: 'Razorpay returned an empty refund response',
+                    provider: 'RAZORPAY'
+                };
+            }
+            logger_1.logger.info({
+                bookingId: input.bookingId,
+                paymentId,
+                amount: input.amount,
+                currency: input.currency,
+                idempotencyKey: input.idempotencyKey,
+                gatewayRefundId: rzpRefund.id,
+                razorpayStatus: rzpRefund.status
+            }, 'Submitted real bank refund via Razorpay Refunds API');
+            return {
+                submitted: true,
+                gatewayRefundId: rzpRefund.id,
+                status: 'PROCESSING',
+                provider: 'RAZORPAY'
+            };
+        }
+        catch (err) {
+            const failureReason = err?.error?.description || err?.message || 'Razorpay refund API call failed';
+            logger_1.logger.error({ bookingId: input.bookingId, paymentId, err: failureReason }, 'Razorpay refund API call failed');
+            return {
+                submitted: false,
+                gatewayRefundId: null,
+                status: 'FAILED',
+                failureReason,
+                provider: 'RAZORPAY'
+            };
+        }
     }
 }
 exports.PaymentGatewayRefundService = PaymentGatewayRefundService;

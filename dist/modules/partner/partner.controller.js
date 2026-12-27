@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.partnerController = void 0;
 const partner_service_1 = require("./partner.service");
+const push_notification_service_1 = require("../notifications/push-notification.service");
 const api_response_1 = require("../../common/types/api-response");
 exports.partnerController = {
     async getMasters(req, res, next) {
@@ -242,6 +243,35 @@ exports.partnerController = {
         try {
             const data = await partner_service_1.partnerService.endCallSession(req.user.userId, String(req.params.sessionId), req.body);
             res.status(200).json((0, api_response_1.createSuccessResponse)(data, 'Call session ended', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
+    async registerDeviceToken(req, res, next) {
+        try {
+            const token = String(req.body?.token || req.body?.fcmToken || '').trim();
+            if (!token) {
+                res.status(400).json({ success: false, message: 'FCM token is required', data: null });
+                return;
+            }
+            await push_notification_service_1.pushNotificationService.registerDeviceToken(req.user.userId, {
+                token,
+                deviceType: req.body?.deviceType ? String(req.body.deviceType).toUpperCase() : 'ANDROID',
+                appVersion: req.body?.appVersion ? String(req.body.appVersion) : undefined,
+            });
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ registered: true }, 'Partner device token registered', req.traceId));
+        }
+        catch (err) {
+            next(err);
+        }
+    },
+    async unregisterDeviceToken(req, res, next) {
+        try {
+            const rawToken = req.query?.token ?? req.body?.token;
+            const token = rawToken ? String(rawToken) : undefined;
+            await push_notification_service_1.pushNotificationService.unregisterDeviceToken(req.user.userId, token);
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ unregistered: true }, 'Partner device token removed', req.traceId));
         }
         catch (err) {
             next(err);

@@ -15,11 +15,17 @@ import openapiSpec from './docs/openapi.json';
 import { authRoutes } from './modules/auth/auth.routes';
 import { astrologerAuthRoutes } from './modules/astrologer-auth/astrologer-auth.routes';
 import { adminAuthRoutes } from './modules/admin-auth/admin-auth.routes';
+import { adminRbacRoutes } from './modules/admin-rbac/admin-groups.routes';
+import { adminUsersRoutes } from './modules/admin-rbac/admin-users.routes';
+import { adminAuditRoutes } from './modules/audit/admin-audit.routes';
 import { profileRoutes } from './modules/profiles/profile.routes';
 import { birthDetailsRoutes } from './modules/birth-details/birth-details.routes';
 import { userRoutes } from './modules/users/user.routes';
 import { customerRoutes } from './modules/customer/customer.routes';
 import { customerV1Router } from './modules/customer/customer-feature.routes';
+import { adminCustomersRoutes } from './modules/admin-customers/admin-customers.routes';
+import { adminDashboardRoutes } from './modules/admin-dashboard/admin-dashboard.routes';
+import { adminNotificationsRoutes } from './modules/notifications/admin-notifications.routes';
 import { astrologerRoutes } from './modules/astrologers/astrologer.routes';
 import { adminAstrologerRoutes } from './modules/astrologers/admin-astrologer.routes';
 import { poojaRoutes } from './modules/poojas/pooja.routes';
@@ -28,11 +34,18 @@ import { adminPoojaRoutes } from './modules/poojas/admin-pooja.routes';
 import { adminPoojaBookingRoutes } from './modules/poojas/admin-pooja-booking.routes';
 import { faqRoutes } from './modules/faqs/faq.routes';
 import { adminFaqRoutes } from './modules/faqs/admin-faq.routes';
+import {
+  adminPoojaCategoryRoutes,
+  adminPriestRoutes,
+} from './modules/poojas/admin-pooja-masters.routes';
+import { adminPoojaPresetsRoutes } from './modules/poojas/admin-pooja-presets.routes';
+import { adminPoojaReviewRoutes } from './modules/poojas/admin-pooja-reviews.routes';
 import { reviewRoutes } from './modules/reviews/review.routes';
 import { walletRoutes } from './modules/wallet/wallet.routes';
 import { paymentRoutes } from './modules/payments/payment.routes';
 import { consultationBillingRoutes } from './modules/billing/billing.routes';
 import { adminWalletRoutes } from './modules/admin-wallet/admin-wallet.routes';
+import { adminFinanceRoutes } from './modules/admin-wallet/admin-finance.routes';
 import { chatRoutes } from './modules/chat/chat.routes';
 import { astrologerChatRoutes } from './modules/chat/astrologer-chat.routes';
 import { adminChatRoutes } from './modules/chat/admin-chat.routes';
@@ -68,8 +81,13 @@ export function createApp(): Express {
       crossOriginResourcePolicy: { policy: 'cross-origin' }
     })
   );
-  const corsAllowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
-    .map((u) => u?.trim())
+  const corsAllowlist = [
+    env.FRONTEND_ASTROLOGER_URL,
+    env.FRONTEND_CUSTOMER_URL,
+    env.FRONTEND_ADMIN_URL
+  ]
+    .flatMap((u) => (u ? u.split(',') : []))
+    .map((u) => u.trim())
     .filter((u): u is string => Boolean(u));
 
   app.use(
@@ -194,6 +212,9 @@ export function createApp(): Express {
   app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1/astrologer/auth', astrologerAuthRoutes);
   app.use('/api/v1/admin/auth', adminAuthRoutes);
+  app.use('/api/v1/admin', adminRbacRoutes);
+  app.use('/api/v1/admin', adminUsersRoutes);
+  app.use('/api/v1/admin/audit-logs', adminAuditRoutes);
   app.use('/api/v1/customer', customerV1Router);
   app.use('/api/v1/customers', customerV1Router);
   app.use('/api/v1/customers/me', customerRoutes);
@@ -208,20 +229,28 @@ export function createApp(): Express {
   app.use('/api/v1/astrologers', astrologerRoutes);
   app.use('/api/v1/admin/astrologers', adminPresenceRoutes);
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);
+  app.use('/api/v1/admin/customers', adminCustomersRoutes);
+  app.use('/api/v1/admin/dashboard', adminDashboardRoutes);
+  app.use('/api/v1/admin/notifications', adminNotificationsRoutes);
   app.use('/api/v1/poojas', poojaRoutes);
   app.use('/api/v1/pooja-bookings', poojaBookingRoutes);
   app.use('/api/v1/bookings', bookingCancelRoutes);
   app.use('/api/v1/refunds', refundRoutes);
   app.use('/api/v1/admin/refunds', adminRefundRoutes);
+  app.use('/api/v1/admin/poojas/presets', adminPoojaPresetsRoutes);
   app.use('/api/v1/admin/poojas', adminPoojaRoutes);
   app.use('/api/v1/admin/pooja-bookings', adminPoojaBookingRoutes);
   app.use('/api/v1/faqs', faqRoutes);
   app.use('/api/v1/admin/faqs', adminFaqRoutes);
+  app.use('/api/v1/admin/pooja-categories', adminPoojaCategoryRoutes);
+  app.use('/api/v1/admin/pooja-reviews', adminPoojaReviewRoutes);
+  app.use('/api/v1/admin/priests', adminPriestRoutes);
   app.use('/api/v1', reviewRoutes);
   app.use('/api/v1/wallet', walletRoutes);
   app.use('/api/v1/payments', paymentRoutes);
   app.use('/api/v1/consultations', consultationBillingRoutes);
   app.use('/api/v1/admin', adminWalletRoutes);
+  app.use('/api/v1/admin', adminFinanceRoutes);
   app.use('/api/v1/chat', chatRoutes);
   app.use('/api/v1/astrologer/chat', astrologerChatRoutes);
   app.use('/api/v1/admin/chat', adminChatRoutes);

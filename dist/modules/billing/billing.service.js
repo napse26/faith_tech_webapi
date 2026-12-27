@@ -1,13 +1,32 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.consultationBillingService = exports.ConsultationBillingService = void 0;
+const client_1 = require("@prisma/client");
 const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const app_error_1 = require("../../common/errors/app-error");
 const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
+const platform_settings_service_1 = require("../settings/platform-settings.service");
 class ConsultationBillingService {
+    /**
+     * Enforces strict participant ownership on consultation billing endpoints (G-09):
+     * Only the session's customer, the session's assigned astrologer, or an authenticated Admin may access/mutate.
+     */
+    assertParticipantAccess(session, actor) {
+        if (actor.tokenType === 'ADMIN_ACCESS') {
+            return;
+        }
+        if (session.customer_user_id === actor.userId) {
+            return;
+        }
+        if (session.astrologers?.user_id === actor.userId) {
+            return;
+        }
+        logger_1.logger.warn({ actorUserId: actor.userId.toString(), customerUserId: session.customer_user_id.toString() }, 'Blocked unauthorized access attempt on consultation billing session');
+        throw new app_error_1.ForbiddenError('You are not a participant of this consultation billing session', 'BILLING_ACCESS_DENIED');
+    }
     /**
      * 1. Start billing for a consultation session
      */
@@ -15,6 +34,9 @@ class ConsultationBillingService {
         const existing = await database_1.prisma.consultation_billing_sessions.findUnique({
             where: { session_id: sessionId }
         });
+        if (existing && existing.customer_user_id !== params.customerUserId) {
+            throw new app_error_1.ForbiddenError('Billing session belongs to a different customer', 'BILLING_ACCESS_DENIED');
+        }
         if (existing && existing.status === 'ACTIVE') {
             throw new app_error_1.ConflictError('Billing session is already active', 'BILLING_ALREADY_ACTIVE');
         }
@@ -110,13 +132,15 @@ class ConsultationBillingService {
     /**
      * 2. Pause billing
      */
-    async pauseBilling(sessionId) {
+    async pauseBilling(sessionId, actor) {
         const session = await database_1.prisma.consultation_billing_sessions.findUnique({
-            where: { session_id: sessionId }
+            where: { session_id: sessionId },
+            include: { astrologers: { select: { user_id: true } } }
         });
         if (!session) {
             throw new app_error_1.NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
         }
+        this.assertParticipantAccess(session, actor);
         if (session.status !== 'ACTIVE') {
             throw new app_error_1.BadRequestError(`Cannot pause session in ${session.status} state`, 'INVALID_SESSION_STATE');
         }
@@ -138,13 +162,15 @@ class ConsultationBillingService {
     /**
      * 3. Resume billing
      */
-    async resumeBilling(sessionId) {
+    async resumeBilling(sessionId, actor) {
         const session = await database_1.prisma.consultation_billing_sessions.findUnique({
-            where: { session_id: sessionId }
+            where: { session_id: sessionId },
+            include: { astrologers: { select: { user_id: true } } }
         });
         if (!session) {
             throw new app_error_1.NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
         }
+        this.assertParticipantAccess(session, actor);
         if (session.status !== 'PAUSED' || !session.billing_paused_at) {
             throw new app_error_1.BadRequestError('Session is not paused', 'SESSION_NOT_PAUSED');
         }
@@ -169,7 +195,7 @@ class ConsultationBillingService {
     /**
      * 4. Stop billing, settle charges & release unused holds
      */
-    async stopBilling(sessionId, params) {
+    async stopBilling(sessionId, actor, params) {
         const session = await database_1.prisma.consultation_billing_sessions.findUnique({
             where: { session_id: sessionId },
             include: { astrologers: true }
@@ -177,8 +203,9 @@ class ConsultationBillingService {
         if (!session) {
             throw new app_error_1.NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
         }
+        this.assertParticipantAccess(session, actor);
         if (session.status === 'COMPLETED') {
-            return this.getBillingSummary(sessionId);
+            return this.getBillingSummary(sessionId, actor);
         }
         const now = new Date();
         const startedAt = session.billing_started_at || session.created_at || now;
@@ -190,11 +217,13 @@ class ConsultationBillingService {
         const rawSeconds = Math.max(0, Math.floor((now.getTime() - startedAt.getTime()) / 1000));
         const billableSeconds = Math.max(0, rawSeconds - pausedSeconds);
         const billableMinutes = Math.max(1, Math.ceil(billableSeconds / 60));
-        const rate = Number(session.rate_per_minute);
-        const totalCharge = Number((billableMinutes * rate).toFixed(2));
-        const commissionPercent = Number(session.astrologers.commission_percentage || 20);
-        const platformCommission = Number(((totalCharge * commissionPercent) / 100).toFixed(2));
-        const astrologerEarning = Number((totalCharge - platformCommission).toFixed(2));
+        const rateDec = new client_1.Prisma.Decimal(session.rate_per_minute);
+        const totalChargeDec = rateDec.mul(billableMinutes).toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
+        const commissionDec = await platform_settings_service_1.platformSettingsService.resolveEffectiveCommissionPercentage(session.astrologers.commission_percentage);
+        const split = platform_settings_service_1.platformSettingsService.computeCommissionSplit(totalChargeDec, commissionDec);
+        const totalCharge = split.grossAmount.toNumber();
+        const platformCommission = split.platformCommission.toNumber();
+        const astrologerEarning = split.astrologerEarning.toNumber();
         // Capture from hold if hold exists
         if (session.hold_reference) {
             await wallet_service_1.walletService.captureHold(session.customer_user_id, session.hold_reference, {
@@ -262,13 +291,15 @@ class ConsultationBillingService {
     /**
      * 5. GET billing summary
      */
-    async getBillingSummary(sessionId) {
+    async getBillingSummary(sessionId, actor) {
         const session = await database_1.prisma.consultation_billing_sessions.findUnique({
-            where: { session_id: sessionId }
+            where: { session_id: sessionId },
+            include: { astrologers: { select: { user_id: true } } }
         });
         if (!session) {
             throw new app_error_1.NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
         }
+        this.assertParticipantAccess(session, actor);
         const now = new Date();
         const startedAt = session.billing_started_at || session.created_at || now;
         const endedAt = session.ended_at || now;
@@ -298,7 +329,15 @@ class ConsultationBillingService {
     /**
      * 6. GET billing breakdown entries
      */
-    async getBillingEntries(sessionId) {
+    async getBillingEntries(sessionId, actor) {
+        const session = await database_1.prisma.consultation_billing_sessions.findUnique({
+            where: { session_id: sessionId },
+            include: { astrologers: { select: { user_id: true } } }
+        });
+        if (!session) {
+            throw new app_error_1.NotFoundError('Billing session not found', 'BILLING_SESSION_NOT_FOUND');
+        }
+        this.assertParticipantAccess(session, actor);
         const entries = await database_1.prisma.consultation_billing_entries.findMany({
             where: { session_id: sessionId },
             orderBy: { interval_index: 'asc' }

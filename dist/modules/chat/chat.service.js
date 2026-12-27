@@ -16,6 +16,8 @@ const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const pricing_service_1 = require("../astrologer-pricing/services/pricing.service");
 const db_clock_1 = require("../../common/utils/db-clock");
+const push_notification_service_1 = require("../notifications/push-notification.service");
+const platform_settings_service_1 = require("../settings/platform-settings.service");
 const MIN_CHAT_START_MINUTES = 5;
 const CHAT_REQUEST_TIMEOUT_SECONDS = 30;
 class ChatService {
@@ -236,11 +238,9 @@ class ChatService {
         }
         // 3. Authoritatively resolve approved active pricing & lock immutable snapshot (NEVER trust frontend price)
         const pricingSnapshot = await pricing_service_1.astrologerPricingService.resolveActiveRateForConsultation(astrologerId, 'CHAT');
-        const resolvedPrice = typeof pricingSnapshot?.chargedPrice === 'number' && Number.isFinite(pricingSnapshot.chargedPrice)
-            ? pricingSnapshot.chargedPrice
-            : Number(pricingSnapshot?.effective_price ?? astrologer.chat_rate ?? 0);
-        const ratePerMinute = Number(resolvedPrice.toFixed(2));
-        const commissionPercent = Number(astrologer.commission_percentage && Number(astrologer.commission_percentage) >= 0 ? astrologer.commission_percentage : 20);
+        const ratePerMinute = pricingSnapshot.chargedPrice;
+        const commissionDecimal = await platform_settings_service_1.platformSettingsService.resolveEffectiveCommissionPercentage(astrologer.commission_percentage);
+        const commissionPercent = commissionDecimal.toNumber();
         // 4. Verify wallet has at least 5 minutes of funds (based on active approved offer/base rate)
         const minRequiredBalance = Number((ratePerMinute * MIN_CHAT_START_MINUTES).toFixed(2));
         const wallet = await wallet_service_1.walletService.getBalance(customerUserId);
@@ -289,7 +289,7 @@ class ChatService {
             }
         });
         const customerProfile = await this.getCustomerBasicProfile(customerUserId);
-        // 7. Emit Socket.IO notification to astrologer channel
+        // 7. Emit Socket.IO notification to astrologer channel + high-priority FCM wake-up push
         const io = (0, socket_1.getSocketIO)();
         if (io) {
             io.to(`astrologer:${astrologer.astrologer_id}`).emit('chat:request:incoming', {
@@ -303,6 +303,17 @@ class ChatService {
                 server_time: now.toISOString()
             });
         }
+        void push_notification_service_1.pushNotificationService.sendToUser(astrologer.user_id, {
+            title: 'Incoming Consultation Request',
+            body: `${session.customer.full_name || 'A devotee'} wants to consult with you (₹${ratePerMinute}/min)`,
+            channelId: 'incoming_consultations',
+            priority: 'high',
+            data: {
+                type: 'INCOMING_CONSULTATION',
+                sessionId: session.chat_session_id,
+                mode: 'CHAT',
+            },
+        });
         return {
             chat_session_id: session.chat_session_id,
             status: session.status,
@@ -563,6 +574,16 @@ class ChatService {
         })
             .catch((presErr) => {
             logger_1.logger.warn({ err: presErr?.message, sessionId }, 'Non-fatal error syncing presence on chat accept');
+        });
+        void push_notification_service_1.pushNotificationService.sendToUser(session.customer_user_id, {
+            title: `${astro.display_name} accepted your request`,
+            body: 'Tap to join your live consultation now.',
+            channelId: 'consultations',
+            priority: 'high',
+            data: {
+                type: 'CONSULTATION_ACCEPTED',
+                sessionId,
+            },
         });
         return {
             chat_session_id: updated.chat_session_id,
@@ -1459,6 +1480,21 @@ class ChatService {
                 .to(`user:${session.astrologers.user_id}`)
                 .emit('chat:message:new', formatted);
         }
+        const recipientUserId = senderUserId === session.customer_user_id
+            ? session.astrologers.user_id
+            : session.customer_user_id;
+        void push_notification_service_1.pushNotificationService.sendToUser(recipientUserId, {
+            title: senderUserId === session.customer_user_id
+                ? 'New message from Customer'
+                : `Message from ${session.astrologers.display_name}`,
+            body: formatted.message_text?.slice(0, 140) || 'Sent an attachment',
+            channelId: 'consultations',
+            priority: 'high',
+            data: {
+                type: 'CHAT_MESSAGE',
+                sessionId,
+            },
+        });
         return formatted;
     }
     /**

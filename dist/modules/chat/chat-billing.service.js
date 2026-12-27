@@ -1,11 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.chatBillingService = exports.ChatBillingService = void 0;
+const client_1 = require("@prisma/client");
 const database_1 = require("../../config/database");
 const wallet_service_1 = require("../wallet/wallet.service");
 const logger_1 = require("../../common/utils/logger");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const db_clock_1 = require("../../common/utils/db-clock");
+const platform_settings_service_1 = require("../settings/platform-settings.service");
 class ChatBillingService {
     /**
      * Initializes billing upon astrologer acceptance (ONLY when chat transitions to ACTIVE).
@@ -210,6 +212,7 @@ class ChatBillingService {
             return session;
         }
         const now = await (0, db_clock_1.getDbNow)();
+        const rateDec = new client_1.Prisma.Decimal(session.rate_per_minute);
         const ratePaise = Math.round(Number(session.rate_per_minute) * 100);
         const rate = ratePaise / 100;
         // Ceiling round-off to max started minute (e.g., 0:01..1:00 = 1m, 1:01..2:00 = 2m, 2:01..3:00 = 3m)
@@ -271,12 +274,12 @@ class ChatBillingService {
             }
         }
         const billableMinutes = currentBilledMinute > 0 ? currentBilledMinute : (session.billing_started_at ? 1 : 0);
-        const grossPaise = billableMinutes * ratePaise;
-        const grossAmount = grossPaise / 100;
-        const commissionPercent = Number(session.commission_percentage ?? 20);
-        const platformCommissionPaise = Math.round((grossPaise * commissionPercent) / 100);
-        const platformCommission = platformCommissionPaise / 100;
-        const astrologerEarning = (grossPaise - platformCommissionPaise) / 100;
+        const grossDec = rateDec.mul(billableMinutes).toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
+        const commissionDec = await platform_settings_service_1.platformSettingsService.resolveEffectiveCommissionPercentage(session.commission_percentage);
+        const split = platform_settings_service_1.platformSettingsService.computeCommissionSplit(grossDec, commissionDec);
+        const grossAmount = split.grossAmount.toNumber();
+        const platformCommission = split.platformCommission.toNumber();
+        const astrologerEarning = split.astrologerEarning.toNumber();
         const updated = await database_1.prisma.$transaction(async (tx) => {
             // 1. Atomic conditional state guard prevents duplicate settlement on concurrent /end calls
             const claimed = await tx.chat_sessions.updateMany({

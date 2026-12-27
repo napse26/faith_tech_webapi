@@ -115,6 +115,8 @@ router.delete('/sessions/:sessionId', customerController.revokeSession);
 router.post('/sessions/revoke-all', customerController.revokeOtherSessions);
 
 router.get('/devices', customerController.getDevices);
+router.post('/devices/token', customerController.registerDeviceToken);
+router.delete('/devices/token', customerController.unregisterDeviceToken);
 router.delete('/devices/:deviceId', customerController.removeDevice);
 
 // =========================================================================

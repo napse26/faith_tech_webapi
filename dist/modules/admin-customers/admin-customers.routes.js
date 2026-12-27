@@ -1,0 +1,25 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.adminCustomersRoutes = void 0;
+const express_1 = require("express");
+const auth_middleware_1 = require("../../common/middleware/auth.middleware");
+const admin_audit_middleware_1 = require("../../common/middleware/admin-audit.middleware");
+const validate_1 = require("../../common/middleware/validate");
+const admin_customers_controller_1 = require("./admin-customers.controller");
+const admin_customers_schemas_1 = require("./admin-customers.schemas");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticateAdmin, (0, admin_audit_middleware_1.auditAdminWrites)('customers'));
+// Deletion queue routes MUST precede /:userId so "deletion-requests" is not matched as :userId
+router.get('/deletion-requests', (0, auth_middleware_1.requirePermission)('customers.read'), (0, validate_1.validate)({ query: admin_customers_schemas_1.listDeletionRequestsQuerySchema }), admin_customers_controller_1.adminCustomersController.listDeletionRequests);
+router.post('/deletion-requests/:id/execute', (0, auth_middleware_1.requirePermission)('customers.block'), admin_customers_controller_1.adminCustomersController.executeDeletion);
+router.post('/deletion-requests/:id/reject', (0, auth_middleware_1.requirePermission)('customers.block'), (0, validate_1.validate)({ body: admin_customers_schemas_1.rejectDeletionSchema }), admin_customers_controller_1.adminCustomersController.rejectDeletion);
+router.get('/', (0, auth_middleware_1.requirePermission)('customers.read'), (0, validate_1.validate)({ query: admin_customers_schemas_1.listCustomersQuerySchema }), admin_customers_controller_1.adminCustomersController.listCustomers);
+router.get('/:userId', (0, auth_middleware_1.requirePermission)('customers.read'), admin_customers_controller_1.adminCustomersController.getCustomerDetail);
+router.get('/:userId/activity', (0, auth_middleware_1.requirePermission)('customers.read'), admin_customers_controller_1.adminCustomersController.getCustomerActivity);
+router.get('/:userId/consultations/:sessionId', (0, auth_middleware_1.requirePermission)('customers.read'), admin_customers_controller_1.adminCustomersController.getConsultationDetail);
+router.get('/:userId/tickets/:ticketId', (0, auth_middleware_1.requirePermission)('customers.read'), admin_customers_controller_1.adminCustomersController.getTicketDetail);
+router.patch('/:userId/status', (0, auth_middleware_1.requirePermission)('customers.block'), (0, validate_1.validate)({ body: admin_customers_schemas_1.updateCustomerStatusSchema }), admin_customers_controller_1.adminCustomersController.updateCustomerStatus);
+router.patch('/:userId/profile', (0, auth_middleware_1.requirePermission)('customers.block'), (0, validate_1.validate)({ body: admin_customers_schemas_1.updateCustomerProfileSchema }), admin_customers_controller_1.adminCustomersController.updateCustomerProfile);
+router.post('/:userId/sessions/revoke-all', (0, auth_middleware_1.requirePermission)('customers.block'), (0, validate_1.validate)({ body: admin_customers_schemas_1.revokeSessionsSchema }), admin_customers_controller_1.adminCustomersController.revokeAllSessions);
+router.delete('/:userId/sessions/:sessionId', (0, auth_middleware_1.requirePermission)('customers.block'), admin_customers_controller_1.adminCustomersController.revokeSingleSession);
+exports.adminCustomersRoutes = router;

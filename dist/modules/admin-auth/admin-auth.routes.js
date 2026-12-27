@@ -24,4 +24,10 @@ router.post('/refresh-token', (0, validate_1.validate)({ body: admin_auth_schema
 router.post('/logout', auth_middleware_1.authenticateAdmin, admin_auth_controller_1.adminAuthController.logout);
 router.get('/me', auth_middleware_1.authenticateAdmin, admin_auth_controller_1.adminAuthController.getMe);
 router.post('/change-password', auth_middleware_1.authenticateAdmin, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminChangePasswordSchema }), admin_auth_controller_1.adminAuthController.changePassword);
+router.post('/forgot-password', adminLoginLimiter, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminForgotPasswordSchema }), admin_auth_controller_1.adminAuthController.forgotPassword);
+router.post('/reset-password', adminLoginLimiter, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminResetPasswordSchema }), admin_auth_controller_1.adminAuthController.resetPassword);
+router.post('/login/verify-2fa', adminLoginLimiter, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminVerifyTwoFactorSchema }), admin_auth_controller_1.adminAuthController.verifyTwoFactorLogin);
+router.post('/2fa/setup', auth_middleware_1.authenticateAdmin, admin_auth_controller_1.adminAuthController.setupTotp);
+router.post('/2fa/enable', auth_middleware_1.authenticateAdmin, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminEnableTotpSchema }), admin_auth_controller_1.adminAuthController.enableTotp);
+router.post('/2fa/disable', auth_middleware_1.authenticateAdmin, (0, validate_1.validate)({ body: admin_auth_schemas_1.adminDisableTotpSchema }), admin_auth_controller_1.adminAuthController.disableTotp);
 exports.adminAuthRoutes = router;

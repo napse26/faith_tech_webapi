@@ -63,10 +63,29 @@ exports.cancelBookingSchema = zod_1.z
     message: 'Cancellation reason is required',
     path: ['reason']
 });
-exports.simulatePaymentSchema = zod_1.z.object({
-    paymentMethod: zod_1.z.string().default('UPI'),
-    transactionId: zod_1.z.string().optional()
-});
+exports.simulatePaymentSchema = zod_1.z
+    .object({
+    paymentMethod: zod_1.z
+        .string()
+        .trim()
+        .toUpperCase()
+        .pipe(zod_1.z.enum(['WALLET', 'RAZORPAY']))
+        .default('WALLET'),
+    transactionId: zod_1.z.string().trim().max(150).optional(),
+    razorpayOrderId: zod_1.z.string().trim().max(150).optional(),
+    razorpay_order_id: zod_1.z.string().trim().max(150).optional(),
+    razorpayPaymentId: zod_1.z.string().trim().max(150).optional(),
+    razorpay_payment_id: zod_1.z.string().trim().max(150).optional(),
+    razorpaySignature: zod_1.z.string().trim().max(255).optional(),
+    razorpay_signature: zod_1.z.string().trim().max(255).optional()
+})
+    .transform((d) => ({
+    paymentMethod: d.paymentMethod,
+    transactionId: d.transactionId,
+    razorpayOrderId: d.razorpayOrderId || d.razorpay_order_id,
+    razorpayPaymentId: d.razorpayPaymentId || d.razorpay_payment_id,
+    razorpaySignature: d.razorpaySignature || d.razorpay_signature
+}));
 exports.bookingFeedbackSchema = zod_1.z.object({
     rating: zod_1.z.number().int().min(1).max(5),
     comment: zod_1.z.string().max(500).optional()
@@ -94,25 +113,72 @@ exports.createPoojaSchema = zod_1.z.object({
     instructions: zod_1.z.string().optional(),
     supportedLanguages: zod_1.z.array(zod_1.z.string()).optional(),
     deliveryModes: zod_1.z.array(zod_1.z.string()).optional(),
-    templeName: zod_1.z.string().max(200).optional(),
-    templeLocation: zod_1.z.string().max(200).optional(),
-    imageUrl: zod_1.z.string().url().max(500).optional(),
-    bannerUrl: zod_1.z.string().url().max(500).optional(),
+    templeName: zod_1.z.string().max(200).nullable().optional(),
+    templeLocation: zod_1.z.string().max(200).nullable().optional(),
+    imageUrl: zod_1.z.string().max(500).nullable().optional(),
+    bannerUrl: zod_1.z.string().max(500).nullable().optional(),
     durationMinutes: zod_1.z.number().int().positive().optional(),
     leadTimeHours: zod_1.z.number().int().min(0).optional(),
     cancellationPolicy: zod_1.z.string().optional(),
     cancellationCutoffHours: zod_1.z.number().int().min(0).optional(),
     rescheduleCutoffHours: zod_1.z.number().int().min(0).optional(),
-    status: zod_1.z.enum(['DRAFT', 'PUBLISHED', 'INACTIVE', 'ARCHIVED']).default('DRAFT').optional(),
+    status: zod_1.z.enum(['DRAFT', 'PUBLISHED', 'HIDDEN', 'INACTIVE', 'ARCHIVED']).default('DRAFT').optional(),
     isFeatured: zod_1.z.boolean().default(false).optional(),
     isScheduled: zod_1.z.boolean().default(true).optional(),
-    tag: zod_1.z.string().max(100).optional(),
+    tag: zod_1.z.string().max(100).nullable().optional(),
     rating: zod_1.z.number().min(1).max(5).optional(),
     totalReviews: zod_1.z.number().int().min(0).optional(),
-    galleryImages: zod_1.z.array(zod_1.z.object({ url: zod_1.z.string(), title: zod_1.z.string() })).optional(),
-    includedItems: zod_1.z.array(zod_1.z.object({ icon: zod_1.z.string(), title: zod_1.z.string(), description: zod_1.z.string() })).optional(),
-    primaryPriestId: zod_1.z.string().uuid().optional(),
-    liveStreamingAvailable: zod_1.z.boolean().default(true).optional()
+    galleryImages: zod_1.z.array(zod_1.z.object({ url: zod_1.z.string(), title: zod_1.z.string().optional().default('') })).optional(),
+    whyPerformItems: zod_1.z
+        .array(zod_1.z.object({
+        id: zod_1.z.string().optional(),
+        title: zod_1.z.string().min(1),
+        description: zod_1.z.string().optional().default(''),
+        iconKey: zod_1.z.string().optional().default('shield'),
+    }))
+        .optional(),
+    includedItems: zod_1.z
+        .array(zod_1.z.object({
+        icon: zod_1.z.string().optional().default('✨'),
+        title: zod_1.z.string().min(1),
+        description: zod_1.z.string().optional().default(''),
+    }))
+        .optional(),
+    aboutMandir: zod_1.z.string().nullable().optional(),
+    aboutBhagwan: zod_1.z.string().nullable().optional(),
+    primaryPriestId: zod_1.z.string().uuid().nullable().optional(),
+    liveStreamingAvailable: zod_1.z.boolean().default(true).optional(),
+    packages: zod_1.z
+        .array(zod_1.z.object({
+        packageId: zod_1.z.string().uuid().optional(),
+        packageCode: zod_1.z.string().optional().default('INDIVIDUAL'),
+        title: zod_1.z.string().min(1).max(150),
+        description: zod_1.z.string().nullable().optional(),
+        price: zod_1.z.coerce.number().positive(),
+        discountPrice: zod_1.z.coerce.number().positive().nullable().optional(),
+        durationMinutes: zod_1.z.coerce.number().int().positive().optional(),
+        maxDevotees: zod_1.z.coerce.number().int().positive().optional().default(1),
+        samagriIncluded: zod_1.z.boolean().optional().default(true),
+        priestLevel: zod_1.z.string().optional().default('SENIOR_ACHARYA'),
+        deliveryMode: zod_1.z.string().optional().default('ONLINE'),
+    }))
+        .optional(),
+    slots: zod_1.z
+        .array(zod_1.z.object({
+        slotId: zod_1.z.string().uuid().optional(),
+        slotDate: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        startTime: zod_1.z.string().min(4).max(8),
+        endTime: zod_1.z.string().min(4).max(8),
+        maxCapacity: zod_1.z.coerce.number().int().positive().optional().default(10),
+    }))
+        .optional(),
+    faqs: zod_1.z
+        .array(zod_1.z.object({
+        faqId: zod_1.z.string().uuid().optional(),
+        question: zod_1.z.string().min(2).max(300),
+        answer: zod_1.z.string().min(1),
+    }))
+        .optional(),
 });
 exports.updatePoojaSchema = exports.createPoojaSchema.partial();
 exports.createPoojaPackageSchema = zod_1.z.object({

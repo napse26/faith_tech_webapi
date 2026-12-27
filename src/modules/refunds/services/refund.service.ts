@@ -1380,6 +1380,172 @@ export class RefundService {
     return this.formatRefundSummary(updated);
   }
 
+  /**
+   * Admin-initiated booking refund (replaces status-only stub in pooja.service.ts — G-07).
+   * Creates an audited booking_refund_requests record and executes real WALLET credit or Razorpay gateway refund.
+   */
+  async initiateAdminBookingRefund(params: {
+    bookingId: string;
+    refundAmount: number;
+    adminUserId: bigint;
+    reason?: string;
+    refundMethod?: RefundMethod;
+  }) {
+    const { bookingId, adminUserId } = params;
+    const requestedDec = new Prisma.Decimal(params.refundAmount).toDecimalPlaces(2);
+    if (requestedDec.lte(0)) {
+      throw new BadRequestError('Refund amount must be greater than zero', 'INVALID_AMOUNT');
+    }
+
+    const now = new Date();
+    const reason = params.reason?.trim() || 'Admin initiated booking refund';
+
+    const created = await prisma.$transaction(async (tx) => {
+      const booking = await tx.pooja_bookings.findUnique({
+        where: { booking_id: bookingId },
+        include: { poojas: true }
+      });
+
+      if (!booking) {
+        throw new NotFoundError('Booking not found', 'BOOKING_NOT_FOUND');
+      }
+
+      if (['PENDING_PAYMENT', 'REFUNDED'].includes(booking.status)) {
+        throw new BadRequestError(
+          `Cannot refund booking in status ${booking.status}`,
+          'INVALID_BOOKING_STATUS'
+        );
+      }
+
+      const existingRefund = await tx.booking_refund_requests.findFirst({
+        where: {
+          booking_id: bookingId,
+          status: { notIn: ['REJECTED', 'CANCELLED'] }
+        }
+      });
+      if (existingRefund) {
+        throw new ConflictError(
+          'A refund request already exists for this booking',
+          'DUPLICATE_REFUND_REQUEST'
+        );
+      }
+
+      const priceObj = booking.price_snapshot as any;
+      const paidAmountDec = new Prisma.Decimal(priceObj?.totalPrice ?? 0).toDecimalPlaces(2);
+      if (paidAmountDec.gt(0) && requestedDec.gt(paidAmountDec)) {
+        throw new BadRequestError(
+          `Refund amount (₹${requestedDec.toFixed(2)}) exceeds paid booking total (₹${paidAmountDec.toFixed(2)})`,
+          'REFUND_EXCEEDS_PAID_AMOUNT'
+        );
+      }
+
+      const origPayment = await this.resolveOriginalPaymentForBooking(booking, tx);
+      const selectedMethod: RefundMethod =
+        params.refundMethod ||
+        (origPayment.paymentId?.startsWith('pay_') ? 'BANK_ACCOUNT' : 'WALLET');
+
+      if (booking.slot_id) {
+        const currentSlot = await tx.pooja_slots.findUnique({
+          where: { slot_id: booking.slot_id }
+        });
+        if (currentSlot) {
+          const newBookedCount = Math.max(0, (currentSlot.booked_count ?? 1) - 1);
+          await tx.pooja_slots.update({
+            where: { slot_id: booking.slot_id },
+            data: { booked_count: newBookedCount, status: 'AVAILABLE' }
+          });
+        }
+      }
+
+      await tx.pooja_bookings.update({
+        where: { booking_id: bookingId },
+        data: {
+          status: 'CANCELLED',
+          cancellation_reason: reason,
+          refund_amount: requestedDec,
+          refund_status: 'PENDING',
+          updated_at: now
+        }
+      });
+
+      await tx.pooja_booking_audit.create({
+        data: {
+          booking_id: bookingId,
+          from_status: booking.status,
+          to_status: 'CANCELLED',
+          actor_id: adminUserId,
+          actor_role: 'ADMIN',
+          reason: `Admin initiated refund of ₹${requestedDec.toFixed(2)}: ${reason}`,
+          metadata: { refundAmount: requestedDec.toNumber(), refundMethod: selectedMethod }
+        }
+      });
+
+      const reqRow = await tx.booking_refund_requests.create({
+        data: {
+          customer_id: booking.user_id,
+          booking_id: booking.booking_id,
+          booking_type: 'POOJA',
+          payment_id: origPayment.paymentId,
+          payment_transaction_id: origPayment.paymentTransactionId,
+          refund_method: selectedMethod,
+          requested_amount: requestedDec,
+          eligible_refund_amount: requestedDec,
+          processed_amount: new Prisma.Decimal(0),
+          remaining_amount: requestedDec,
+          currency: 'INR',
+          status: 'PENDING',
+          refund_reason: reason,
+          idempotency_key: `admin_pooja_refund:${bookingId}`,
+          approved_by: adminUserId,
+          approved_at: now
+        }
+      });
+
+      await tx.refund_audit_logs.create({
+        data: {
+          refund_request_id: reqRow.id,
+          previous_status: null,
+          new_status: 'PENDING',
+          action: 'ADMIN_REFUND_INITIATED',
+          actor_user_id: adminUserId,
+          actor_role: 'ADMIN',
+          amount: requestedDec,
+          remarks: reason
+        }
+      });
+
+      return reqRow;
+    });
+
+    const updatedRefund = await this.executeRefundDisbursement({
+      refundId: created.id,
+      amountToProcess: requestedDec.toNumber(),
+      actorUserId: adminUserId,
+      actorRole: 'ADMIN',
+      remarks: reason
+    });
+
+    return {
+      bookingId,
+      refundId: updatedRefund.id,
+      refundMethod: updatedRefund.refund_method,
+      refundAmount: Number(updatedRefund.eligible_refund_amount),
+      processedAmount: Number(updatedRefund.processed_amount),
+      remainingAmount: Number(updatedRefund.remaining_amount),
+      refundStatus: updatedRefund.status,
+      paymentGatewayRefundId: updatedRefund.payment_gateway_refund_id,
+      walletTransactionId: updatedRefund.wallet_transaction_id
+        ? Number(updatedRefund.wallet_transaction_id)
+        : null,
+      message:
+        updatedRefund.status === 'SUCCESS'
+          ? 'Booking refund credited to customer wallet'
+          : updatedRefund.status === 'PROCESSING'
+            ? 'Booking refund submitted to Razorpay gateway'
+            : 'Booking refund recorded and queued for retry/settlement'
+    };
+  }
+
   private formatRefundSummary(r: any) {
     return {
       refundId: r.id,

@@ -87,11 +87,17 @@ exports.createSupportTicketSchema = zod_1.z.object({
     subject: zod_1.z.string().min(3).max(200),
     description: zod_1.z.string().min(5).max(2000),
 });
-exports.rtcTokenRequestSchema = zod_1.z.object({
-    channelName: zod_1.z.string().min(2).max(64),
+exports.rtcTokenRequestSchema = zod_1.z
+    .object({
+    sessionId: zod_1.z.string().min(2).max(100).optional(),
+    channelName: zod_1.z.string().min(2).max(100).optional(),
     uid: zod_1.z.number().int().min(0).optional(),
     role: zod_1.z.enum(['publisher', 'subscriber']).default('publisher').optional(),
     mode: zod_1.z.enum(['AUDIO', 'VIDEO']).default('AUDIO').optional(),
+})
+    .refine((d) => Boolean(d.sessionId || d.channelName), {
+    message: 'sessionId is required',
+    path: ['sessionId'],
 });
 exports.callActionSchema = zod_1.z.object({
     mode: zod_1.z.enum(['AUDIO', 'VIDEO']).default('AUDIO').optional(),

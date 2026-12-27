@@ -4,6 +4,7 @@ exports.refundNotificationService = exports.RefundNotificationService = exports.
 const socket_1 = require("../../../realtime/socket");
 const presence_constants_1 = require("../../astrologer-presence/constants/presence.constants");
 const logger_1 = require("../../../common/utils/logger");
+const push_notification_service_1 = require("../../notifications/push-notification.service");
 exports.REFUND_NOTIFICATION_EVENTS = {
     SUBMITTED: 'refund:submitted',
     APPROVED: 'refund:approved',
@@ -31,6 +32,17 @@ class RefundNotificationService {
             timestamp: new Date().toISOString()
         };
         logger_1.logger.info({ customerId: params.customerId.toString(), event: params.event, refundId: params.refundId, status: params.status }, 'Dispatching refund status notification');
+        void push_notification_service_1.pushNotificationService.sendToUser(BigInt(params.customerId), {
+            title: 'Refund Status Update',
+            body: params.message,
+            channelId: 'alerts',
+            data: {
+                type: 'REFUND_UPDATE',
+                refundId: params.refundId,
+                bookingId: params.bookingId,
+                status: params.status,
+            },
+        });
         if (!io)
             return;
         io.to(`user:${params.customerId.toString()}`).emit(params.event, payload);

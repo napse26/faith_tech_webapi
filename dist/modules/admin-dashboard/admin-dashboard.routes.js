@@ -1,0 +1,13 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.adminDashboardRoutes = void 0;
+const express_1 = require("express");
+const auth_middleware_1 = require("../../common/middleware/auth.middleware");
+const admin_dashboard_controller_1 = require("./admin-dashboard.controller");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticateAdmin);
+router.get('/overview', (0, auth_middleware_1.requirePermission)('dashboard.read'), admin_dashboard_controller_1.adminDashboardController.getOverview);
+router.get('/revenue', (0, auth_middleware_1.requirePermission)('dashboard.read'), admin_dashboard_controller_1.adminDashboardController.getRevenue);
+router.get('/pending-actions', (0, auth_middleware_1.requirePermission)('dashboard.read'), admin_dashboard_controller_1.adminDashboardController.getPendingActions);
+router.get('/insights', (0, auth_middleware_1.requirePermission)('dashboard.read'), admin_dashboard_controller_1.adminDashboardController.getInsights);
+exports.adminDashboardRoutes = router;

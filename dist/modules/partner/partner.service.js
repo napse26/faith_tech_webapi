@@ -7,9 +7,13 @@ exports.partnerService = exports.PartnerService = void 0;
 const crypto_1 = require("crypto");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
+const client_1 = require("@prisma/client");
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
+const supabase_storage_service_1 = require("../../common/storage/supabase-storage.service");
+const kyc_masking_util_1 = require("../astrologers/kyc-masking.util");
 const agora_token_util_1 = require("./agora-token.util");
+const calls_routes_1 = require("../calls/calls.routes");
 const presence_service_1 = require("../astrologer-presence/services/presence.service");
 const presence_repository_1 = require("../astrologer-presence/repositories/presence.repository");
 const astrologer_eligibility_1 = require("../astrologer-auth/astrologer-eligibility");
@@ -25,10 +29,7 @@ const EDITABLE_DRAFT_STATUSES = new Set([
     'APPROVED',
 ]);
 const SUBMITTABLE_STATUSES = new Set(['DRAFT', 'IN_PROGRESS', 'ACTION_REQUIRED']);
-function generateApplicationToken() {
-    const num = Math.floor(100000 + Math.random() * 900000);
-    return `#AP-${num}`;
-}
+const application_token_1 = require("../../common/utils/application-token");
 function maskAccountNumber(accountNumber) {
     if (!accountNumber || accountNumber.length < 4)
         return '••••';
@@ -466,9 +467,7 @@ class PartnerService {
         const parsedDob = input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth))
             ? new Date(input.dateOfBirth)
             : undefined;
-        const ensuredToken = existing?.application_token || generateApplicationToken();
-        const dataPayload = {
-            application_token: ensuredToken,
+        const basePayload = {
             ...(input.draftStep !== undefined && { draft_step: input.draftStep }),
             ...(input.displayName !== undefined && { display_name: input.displayName }),
             ...(input.legalName !== undefined && { legal_name: input.legalName }),
@@ -514,19 +513,25 @@ class PartnerService {
             }),
             updated_on: new Date(),
         };
-        const astrologer = existing
-            ? await database_1.prisma.astrologers.update({
-                where: { astrologer_id: existing.astrologer_id },
-                data: dataPayload,
-            })
-            : await database_1.prisma.astrologers.create({
-                data: {
-                    user_id: userId,
-                    display_name: input.displayName || input.legalName || 'Partner',
-                    onboarding_status: 'DRAFT',
-                    ...dataPayload,
-                },
-            });
+        const astrologer = await (0, application_token_1.withApplicationTokenRetry)((ensuredToken) => {
+            const dataPayload = {
+                application_token: ensuredToken,
+                ...basePayload,
+            };
+            return existing
+                ? database_1.prisma.astrologers.update({
+                    where: { astrologer_id: existing.astrologer_id },
+                    data: dataPayload,
+                })
+                : database_1.prisma.astrologers.create({
+                    data: {
+                        user_id: userId,
+                        display_name: input.displayName || input.legalName || 'Partner',
+                        onboarding_status: 'DRAFT',
+                        ...dataPayload,
+                    },
+                });
+        }, { existingToken: existing?.application_token });
         if (input.specializationNames && input.specializationNames.length > 0) {
             const specs = await database_1.prisma.specializations.findMany({
                 where: { specialization_name: { in: input.specializationNames } },
@@ -570,7 +575,7 @@ class PartnerService {
         });
         return {
             astrologerId: Number(astrologer.astrologer_id),
-            applicationToken: ensuredToken,
+            applicationToken: astrologer.application_token,
             onboardingStatus: canonicalStatus,
             rawOnboardingStatus: astrologer.onboarding_status,
             draftStep: astrologer.draft_step,
@@ -678,9 +683,8 @@ class PartnerService {
         if (!astrologer.display_name || astrologer.display_name.trim().length < 2) {
             throw new app_error_1.BadRequestError('Please provide your display name before submitting the application.', 'INCOMPLETE_PROFILE');
         }
-        const token = astrologer.application_token || generateApplicationToken();
         const isResubmission = currentStatus === 'ACTION_REQUIRED';
-        const updated = await database_1.prisma.$transaction(async (tx) => {
+        const updated = await (0, application_token_1.withApplicationTokenRetry)((token) => database_1.prisma.$transaction(async (tx) => {
             const saved = await tx.astrologers.update({
                 where: { astrologer_id: astrologer.astrologer_id },
                 data: {
@@ -705,7 +709,7 @@ class PartnerService {
                 },
             });
             return saved;
-        });
+        }), { existingToken: astrologer.application_token });
         const permissions = (0, astrologer_eligibility_1.computeAstrologerPermissions)({
             onboardingStatus: updated.onboarding_status,
             userStatus: astrologer.users_astrologers_user_idTousers?.status ?? 'ACTIVE',
@@ -714,7 +718,7 @@ class PartnerService {
         });
         return {
             astrologerId: Number(updated.astrologer_id),
-            applicationToken: token,
+            applicationToken: updated.application_token,
             onboardingStatus: 'SUBMITTED',
             rawOnboardingStatus: updated.onboarding_status,
             submittedAt: updated.submitted_at,
@@ -767,13 +771,12 @@ class PartnerService {
         // Ensure application token always exists for submitted/in-progress display
         let applicationToken = astrologer.application_token;
         if (!applicationToken) {
-            applicationToken = generateApplicationToken();
-            await database_1.prisma.astrologers
-                .update({
+            const updatedTokenRow = await (0, application_token_1.withApplicationTokenRetry)((token) => database_1.prisma.astrologers.update({
                 where: { astrologer_id: astrologer.astrologer_id },
-                data: { application_token: applicationToken },
-            })
-                .catch(() => { });
+                data: { application_token: token },
+                select: { application_token: true },
+            })).catch(() => null);
+            applicationToken = updatedTokenRow?.application_token ?? null;
         }
         return {
             applicationId: Number(astrologer.astrologer_id),
@@ -1076,14 +1079,13 @@ class PartnerService {
             throw new app_error_1.NotFoundError('Partner profile not found');
         }
         const existingKyc = astrologer.astrologer_kyc[0];
+        // Never trust client-submitted digilockerVerified: true (G-08).
+        // DigiLocker / KYC verification status may ONLY be set by server-side admin verification or verified KYC webhook.
         const data = {
             ...(input.panNumber !== undefined && { pan_number: input.panNumber }),
+            aadhaar_number: null,
             ...(input.aadhaarMasked !== undefined && {
-                aadhaar_masked: input.aadhaarMasked,
-            }),
-            ...(input.digilockerVerified !== undefined && {
-                digilocker_verified: input.digilockerVerified,
-                digilocker_verified_at: input.digilockerVerified ? new Date() : null,
+                aadhaar_masked: (0, kyc_masking_util_1.maskAadhaar)(input.aadhaarMasked) ?? input.aadhaarMasked,
             }),
             ...(input.accountHolderName !== undefined && {
                 account_holder_name: input.accountHolderName,
@@ -1103,6 +1105,7 @@ class PartnerService {
             ...(input.cancelledChequeName !== undefined && {
                 cancelled_cheque_name: input.cancelledChequeName,
             }),
+            verification_status: 'PENDING',
             updated_on: new Date(),
         };
         const kyc = existingKyc
@@ -1159,10 +1162,26 @@ class PartnerService {
         const ext = extMap[input.mimeType] || 'jpg';
         const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150);
         const storedFileName = `cheque-${astrologer.astrologer_id.toString()}-${Date.now()}.${ext}`;
-        const uploadsDir = path_1.default.resolve(process.cwd(), 'uploads', 'kyc');
-        fs_1.default.mkdirSync(uploadsDir, { recursive: true });
-        fs_1.default.writeFileSync(path_1.default.join(uploadsDir, storedFileName), buffer);
-        const fileUrl = `/uploads/kyc/${storedFileName}`;
+        const objectKey = `astrologers/${astrologer.astrologer_id.toString()}/${storedFileName}`;
+        let fileUrl;
+        if (supabase_storage_service_1.supabaseStorageService.isConfigured()) {
+            const uploaded = await supabase_storage_service_1.supabaseStorageService.uploadPrivateObject({
+                bucket: supabase_storage_service_1.DEFAULT_KYC_BUCKET,
+                objectKey,
+                buffer,
+                contentType: input.mimeType,
+            });
+            fileUrl = uploaded.storageUri;
+        }
+        else if (process.env.NODE_ENV === 'production') {
+            throw new app_error_1.AppError('Private Supabase Storage is required for KYC uploads in production.', 503, 'STORAGE_NOT_CONFIGURED');
+        }
+        else {
+            const uploadsDir = path_1.default.resolve(process.cwd(), 'uploads', 'kyc');
+            fs_1.default.mkdirSync(uploadsDir, { recursive: true });
+            fs_1.default.writeFileSync(path_1.default.join(uploadsDir, storedFileName), buffer);
+            fileUrl = `/uploads/kyc/${storedFileName}`;
+        }
         const existingKyc = astrologer.astrologer_kyc[0];
         const kyc = existingKyc
             ? await database_1.prisma.astrologer_kyc.update({
@@ -1270,13 +1289,13 @@ class PartnerService {
             goLiveApproved: Boolean(astrologer.go_live_approved),
         };
     }
-    async computeWithdrawableBalance(astrologerId) {
+    async computeWithdrawableBalance(astrologerId, tx = database_1.prisma) {
         const [chatAgg, withdrawalAgg] = await Promise.all([
-            database_1.prisma.chat_sessions.aggregate({
+            tx.chat_sessions.aggregate({
                 where: { astrologer_id: astrologerId, status: 'COMPLETED' },
                 _sum: { astrologer_earning: true },
             }),
-            database_1.prisma.astrologer_withdrawals.aggregate({
+            tx.astrologer_withdrawals.aggregate({
                 where: {
                     astrologer_id: astrologerId,
                     status: { in: ['REQUESTED', 'PROCESSING', 'CREDITED'] },
@@ -1284,9 +1303,10 @@ class PartnerService {
                 _sum: { gross_amount: true },
             }),
         ]);
-        const earned = Number(chatAgg._sum.astrologer_earning ?? 0);
-        const withdrawn = Number(withdrawalAgg._sum.gross_amount ?? 0);
-        return Math.max(0, Number((earned - withdrawn).toFixed(2)));
+        const earnedDec = new client_1.Prisma.Decimal(chatAgg._sum.astrologer_earning ?? 0);
+        const withdrawnDec = new client_1.Prisma.Decimal(withdrawalAgg._sum.gross_amount ?? 0);
+        const netDec = client_1.Prisma.Decimal.max(0, earnedDec.sub(withdrawnDec)).toDecimalPlaces(2);
+        return netDec.toNumber();
     }
     async getDashboard(userId) {
         const astrologer = await database_1.prisma.astrologers.findUnique({
@@ -1539,41 +1559,66 @@ class PartnerService {
         if (!kyc || !kyc.account_number || !kyc.ifsc_code) {
             throw new app_error_1.BadRequestError('Please complete your bank payout details before withdrawing', 'BANK_DETAILS_REQUIRED');
         }
-        const withdrawable = await this.computeWithdrawableBalance(astrologer.astrologer_id);
-        if (input.amount > withdrawable) {
-            throw new app_error_1.BadRequestError(`Insufficient withdrawable balance (available: ₹${withdrawable})`, 'INSUFFICIENT_BALANCE');
-        }
-        const tdsAmount = Number(((input.amount * TDS_PERCENTAGE) / 100).toFixed(2));
-        const netPayoutAmount = Number((input.amount - tdsAmount).toFixed(2));
-        const created = await database_1.prisma.astrologer_withdrawals.create({
-            data: {
-                astrologer_id: astrologer.astrologer_id,
-                idempotency_key: idempotencyKey,
-                gross_amount: input.amount,
-                tds_percentage: TDS_PERCENTAGE,
-                tds_amount: tdsAmount,
-                net_payout_amount: netPayoutAmount,
-                payout_method: kyc.payout_method ?? 'BANK_TRANSFER',
-                bank_snapshot: {
-                    accountHolderName: kyc.account_holder_name,
-                    maskedAccountNumber: maskAccountNumber(kyc.account_number),
-                    bankName: kyc.bank_name,
-                    ifscCode: kyc.ifsc_code,
+        // Lock the astrologer row (FOR UPDATE) inside an interactive transaction to serialize concurrent withdrawal requests (G-06)
+        return database_1.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw `SELECT astrologer_id FROM astrologers WHERE astrologer_id = ${astrologer.astrologer_id} FOR UPDATE`;
+            const existingInTx = await tx.astrologer_withdrawals.findUnique({
+                where: { idempotency_key: idempotencyKey },
+            });
+            if (existingInTx) {
+                return {
+                    withdrawalId: existingInTx.withdrawal_id,
+                    grossAmount: Number(existingInTx.gross_amount),
+                    tdsPercentage: Number(existingInTx.tds_percentage),
+                    tdsAmount: Number(existingInTx.tds_amount),
+                    netPayoutAmount: Number(existingInTx.net_payout_amount),
+                    status: existingInTx.status,
+                    requestedAt: existingInTx.requested_at,
+                    idempotentReplay: true,
+                };
+            }
+            const withdrawable = await this.computeWithdrawableBalance(astrologer.astrologer_id, tx);
+            const requestedDec = new client_1.Prisma.Decimal(input.amount).toDecimalPlaces(2);
+            const withdrawableDec = new client_1.Prisma.Decimal(withdrawable).toDecimalPlaces(2);
+            if (requestedDec.gt(withdrawableDec)) {
+                throw new app_error_1.BadRequestError(`Insufficient withdrawable balance (available: ₹${withdrawableDec.toFixed(2)})`, 'INSUFFICIENT_BALANCE');
+            }
+            const tdsPctDec = new client_1.Prisma.Decimal(TDS_PERCENTAGE);
+            const tdsAmountDec = requestedDec
+                .mul(tdsPctDec)
+                .div(100)
+                .toDecimalPlaces(2, client_1.Prisma.Decimal.ROUND_HALF_UP);
+            const netPayoutDec = requestedDec.sub(tdsAmountDec).toDecimalPlaces(2);
+            const created = await tx.astrologer_withdrawals.create({
+                data: {
+                    astrologer_id: astrologer.astrologer_id,
+                    idempotency_key: idempotencyKey,
+                    gross_amount: requestedDec,
+                    tds_percentage: tdsPctDec,
+                    tds_amount: tdsAmountDec,
+                    net_payout_amount: netPayoutDec,
+                    payout_method: kyc.payout_method ?? 'BANK_TRANSFER',
+                    bank_snapshot: {
+                        accountHolderName: kyc.account_holder_name,
+                        maskedAccountNumber: maskAccountNumber(kyc.account_number),
+                        bankName: kyc.bank_name,
+                        ifscCode: kyc.ifsc_code,
+                    },
+                    status: 'REQUESTED',
                 },
-                status: 'REQUESTED',
-            },
-        });
-        return {
-            withdrawalId: created.withdrawal_id,
-            grossAmount: Number(created.gross_amount),
-            tdsPercentage: Number(created.tds_percentage),
-            tdsAmount: Number(created.tds_amount),
-            netPayoutAmount: Number(created.net_payout_amount),
-            status: created.status,
-            estimatedSettlementHours: '24-48',
-            remainingWithdrawableBalance: Number((withdrawable - input.amount).toFixed(2)),
-            requestedAt: created.requested_at,
-        };
+            });
+            return {
+                withdrawalId: created.withdrawal_id,
+                grossAmount: Number(created.gross_amount),
+                tdsPercentage: Number(created.tds_percentage),
+                tdsAmount: Number(created.tds_amount),
+                netPayoutAmount: Number(created.net_payout_amount),
+                status: created.status,
+                estimatedSettlementHours: '24-48',
+                remainingWithdrawableBalance: withdrawableDec.sub(requestedDec).toNumber(),
+                requestedAt: created.requested_at,
+            };
+        }, { maxWait: 10000, timeout: 20000 });
     }
     async listWithdrawals(userId, page, limit) {
         const astrologer = await database_1.prisma.astrologers.findUnique({
@@ -1708,9 +1753,17 @@ class PartnerService {
         };
     }
     async issueRtcToken(userId, input) {
+        const authorized = await (0, calls_routes_1.authorizeRtcChannelParticipant)({
+            userId,
+            sessionId: input.sessionId,
+            channelName: input.channelName,
+        });
+        if (authorized.role !== 'ASTROLOGER') {
+            throw new app_error_1.ForbiddenError('Partner RTC token requires assigned astrologer participation', 'CALL_ACCESS_DENIED');
+        }
         const uid = input.uid ?? Number(userId % BigInt(2147483647));
         return (0, agora_token_util_1.generateAgoraRtcToken)({
-            channelName: input.channelName,
+            channelName: authorized.channelName,
             uid,
             role: input.role ?? 'publisher',
         });
@@ -1722,8 +1775,26 @@ class PartnerService {
         if (!astrologer) {
             throw new app_error_1.NotFoundError('Partner profile not found');
         }
-        const mode = input.mode ?? 'AUDIO';
-        const channelName = `consultation_${sessionId}`;
+        const live = calls_routes_1.activeCalls.get(sessionId);
+        if (live && live.astrologerId !== astrologer.astrologer_id.toString()) {
+            throw new app_error_1.ForbiddenError('You are not the target astrologer for this call session', 'CALL_ACCESS_DENIED');
+        }
+        if (!live) {
+            const billingSession = await database_1.prisma.consultation_billing_sessions.findUnique({
+                where: { session_id: sessionId },
+                select: { astrologer_id: true },
+            });
+            if (billingSession && billingSession.astrologer_id !== astrologer.astrologer_id) {
+                throw new app_error_1.ForbiddenError('You are not the target astrologer for this call session', 'CALL_ACCESS_DENIED');
+            }
+        }
+        const mode = input.mode ?? live?.mode ?? 'AUDIO';
+        const channelName = live?.channelName ?? `consultation_${sessionId}`;
+        if (live) {
+            if (live.expiryTimer)
+                clearTimeout(live.expiryTimer);
+            live.status = 'ACTIVE';
+        }
         const uid = Number(astrologer.astrologer_id % BigInt(2147483647)) + 100000;
         const rtc = (0, agora_token_util_1.generateAgoraRtcToken)({
             channelName,
@@ -1750,6 +1821,25 @@ class PartnerService {
         });
         if (!astrologer) {
             throw new app_error_1.NotFoundError('Partner profile not found');
+        }
+        const live = calls_routes_1.activeCalls.get(sessionId);
+        if (live && live.astrologerId !== astrologer.astrologer_id.toString()) {
+            throw new app_error_1.ForbiddenError('You are not a participant in this call session', 'CALL_ACCESS_DENIED');
+        }
+        if (!live) {
+            const billingSession = await database_1.prisma.consultation_billing_sessions.findUnique({
+                where: { session_id: sessionId },
+                select: { astrologer_id: true },
+            });
+            if (billingSession && billingSession.astrologer_id !== astrologer.astrologer_id) {
+                throw new app_error_1.ForbiddenError('You are not a participant in this call session', 'CALL_ACCESS_DENIED');
+            }
+        }
+        else {
+            if (live.expiryTimer)
+                clearTimeout(live.expiryTimer);
+            live.status = 'ENDED';
+            calls_routes_1.activeCalls.delete(sessionId);
         }
         await database_1.prisma.astrologers.update({
             where: { astrologer_id: astrologer.astrologer_id },

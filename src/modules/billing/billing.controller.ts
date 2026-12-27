@@ -27,10 +27,17 @@ export class BillingController {
     }
   }
 
+  private getActor(req: Request) {
+    return {
+      userId: req.user!.userId,
+      tokenType: req.user!.tokenType
+    };
+  }
+
   async pauseBilling(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.id as string;
-      const result = await consultationBillingService.pauseBilling(sessionId);
+      const result = await consultationBillingService.pauseBilling(sessionId, this.getActor(req));
       res.status(200).json(
         createSuccessResponse(result, 'Consultation billing paused', req.traceId)
       );
@@ -42,7 +49,7 @@ export class BillingController {
   async resumeBilling(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.id as string;
-      const result = await consultationBillingService.resumeBilling(sessionId);
+      const result = await consultationBillingService.resumeBilling(sessionId, this.getActor(req));
       res.status(200).json(
         createSuccessResponse(result, 'Consultation billing resumed', req.traceId)
       );
@@ -54,7 +61,7 @@ export class BillingController {
   async stopBilling(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.id as string;
-      const result = await consultationBillingService.stopBilling(sessionId, req.body);
+      const result = await consultationBillingService.stopBilling(sessionId, this.getActor(req), req.body);
       res.status(200).json(
         createSuccessResponse(result, 'Consultation billing stopped and settled', req.traceId)
       );
@@ -66,7 +73,7 @@ export class BillingController {
   async getBillingSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.id as string;
-      const result = await consultationBillingService.getBillingSummary(sessionId);
+      const result = await consultationBillingService.getBillingSummary(sessionId, this.getActor(req));
       res.status(200).json(
         createSuccessResponse(result, 'Consultation billing summary retrieved', req.traceId)
       );
@@ -78,7 +85,7 @@ export class BillingController {
   async getBillingEntries(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.id as string;
-      const result = await consultationBillingService.getBillingEntries(sessionId);
+      const result = await consultationBillingService.getBillingEntries(sessionId, this.getActor(req));
       res.status(200).json(
         createSuccessResponse(result, 'Consultation billing entries retrieved', req.traceId)
       );

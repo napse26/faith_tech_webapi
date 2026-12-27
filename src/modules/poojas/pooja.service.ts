@@ -1,8 +1,14 @@
 import { prisma } from '../../config/database';
-import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { AppError, BadRequestError, ConflictError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
 import { appCache } from '../../common/utils/cache';
 import { refundService } from '../refunds/services/refund.service';
 import { walletService } from '../wallet/wallet.service';
+import { pushNotificationService } from '../notifications/push-notification.service';
+import {
+  getRazorpayClient,
+  isRazorpayConfigured,
+  verifyRazorpayPaymentSignature
+} from '../../integrations/razorpay/razorpay.client';
 import {
   GenerateQuoteDto,
   CreateBookingDto,
@@ -1548,10 +1554,43 @@ export class PoojaService {
       ? booking.scheduled_time
       : (booking.pooja_slots ? `${booking.pooja_slots.start_time.slice(0, 5)} - ${booking.pooja_slots.end_time.slice(0, 5)}` : null);
 
+    const linkedRefunds = isAdmin
+      ? await prisma.booking_refund_requests.findMany({
+          where: { booking_id: bookingId, booking_type: 'POOJA_BOOKING' },
+          orderBy: { created_at: 'desc' },
+          select: {
+            id: true,
+            refund_method: true,
+            requested_amount: true,
+            eligible_refund_amount: true,
+            status: true,
+            refund_reason: true,
+            created_at: true,
+          },
+        })
+      : [];
+
+    const paymentStatus =
+      booking.status === 'PENDING_PAYMENT'
+        ? 'PENDING'
+        : booking.status === 'PAYMENT_FAILED'
+          ? 'FAILED'
+          : 'PAID';
+
     return {
       confirmationMessage: 'Har Har Mahadev! Your Sankalp has been confirmed successfully.',
       bookingId: booking.booking_id,
       bookingNumber: booking.booking_number,
+      paymentStatus,
+      linkedRefunds: linkedRefunds.map((r) => ({
+        refundId: r.id,
+        method: r.refund_method,
+        requestedAmount: Number(r.requested_amount),
+        eligibleRefundAmount: Number(r.eligible_refund_amount),
+        status: r.status,
+        reason: r.refund_reason,
+        createdAt: r.created_at,
+      })),
       poojaTitle: booking.poojas.title,
       poojaLocation: booking.poojas.temple_location || booking.poojas.temple_name || 'Sacred Temple Kshetra',
       isScheduled: booking.is_scheduled ?? true,
@@ -1641,24 +1680,92 @@ export class PoojaService {
       );
     }
 
-    const txId = dto.transactionId ?? `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const priceObj = booking.price_snapshot as any;
     const paidAmount = Number(priceObj?.totalPrice ?? 0);
-    const paymentMethod = (dto.paymentMethod || 'WALLET').toUpperCase();
+    const paymentMethod = (dto.paymentMethod || 'WALLET').trim().toUpperCase();
 
+    if (paymentMethod !== 'WALLET' && paymentMethod !== 'RAZORPAY') {
+      throw new BadRequestError(
+        `Unsupported payment method "${paymentMethod}". Use WALLET or verified RAZORPAY payment.`,
+        'UNVERIFIED_PAYMENT_METHOD'
+      );
+    }
+
+    let txId = dto.transactionId || `FREE-${booking.booking_number}`;
+    let gatewayOrderId = booking.booking_number;
     let walletBalanceAfter: number | undefined;
-    if (paidAmount > 0 && paymentMethod === 'WALLET') {
-      const debitRes = await walletService.debit({
-        userId,
-        amount: paidAmount,
-        transactionType: 'DEBIT',
-        referenceNo: booking.booking_number,
-        referenceType: 'POOJA_BOOKING',
-        referenceId: bookingId,
-        idempotencyKey: `pooja-booking-pay-${bookingId}`,
-        remarks: `Pooja Booking ${booking.booking_number}`
-      });
-      walletBalanceAfter = debitRes.balanceAfter;
+
+    if (paidAmount > 0) {
+      if (paymentMethod === 'WALLET') {
+        const debitRes = await walletService.debit({
+          userId,
+          amount: paidAmount,
+          transactionType: 'DEBIT',
+          referenceNo: booking.booking_number,
+          referenceType: 'POOJA_BOOKING',
+          referenceId: bookingId,
+          idempotencyKey: `pooja-booking-pay-${bookingId}`,
+          remarks: `Pooja Booking ${booking.booking_number}`
+        });
+        walletBalanceAfter = debitRes.balanceAfter;
+        txId = dto.transactionId || `WALLET_TXN_${debitRes.transactionId}`;
+      } else {
+        // Direct RAZORPAY settlement: require cryptographic HMAC signature + Razorpay capture verification (G-03)
+        if (!isRazorpayConfigured()) {
+          throw new AppError(
+            'Payment gateway is currently not configured',
+            503,
+            'PAYMENT_GATEWAY_NOT_CONFIGURED'
+          );
+        }
+
+        const rzpOrderId = (dto.razorpayOrderId || '').trim();
+        const rzpPaymentId = (dto.razorpayPaymentId || '').trim();
+        const rzpSignature = (dto.razorpaySignature || '').trim();
+
+        if (!rzpOrderId || !rzpPaymentId || !rzpSignature) {
+          throw new BadRequestError(
+            'razorpayOrderId, razorpayPaymentId, and razorpaySignature are required for RAZORPAY booking settlement',
+            'UNVERIFIED_PAYMENT_METHOD'
+          );
+        }
+
+        if (!verifyRazorpayPaymentSignature(rzpOrderId, rzpPaymentId, rzpSignature)) {
+          throw new BadRequestError(
+            'Invalid Razorpay payment signature',
+            'INVALID_PAYMENT_SIGNATURE'
+          );
+        }
+
+        const existingConsumed = await prisma.payment_transactions.findFirst({
+          where: { gateway_payment_id: rzpPaymentId }
+        });
+        if (existingConsumed) {
+          throw new ConflictError(
+            'This Razorpay payment has already been used',
+            'PAYMENT_ALREADY_CONSUMED'
+          );
+        }
+
+        const rzpClient = getRazorpayClient();
+        const rzpPayment = await rzpClient.payments.fetch(rzpPaymentId);
+        const expectedPaise = Math.round(paidAmount * 100);
+
+        if (
+          !rzpPayment ||
+          rzpPayment.status !== 'captured' ||
+          rzpPayment.order_id !== rzpOrderId ||
+          Number(rzpPayment.amount) !== expectedPaise
+        ) {
+          throw new BadRequestError(
+            'Razorpay payment is not captured or amount/order does not match booking total',
+            'GATEWAY_PAYMENT_VERIFICATION_FAILED'
+          );
+        }
+
+        gatewayOrderId = rzpOrderId;
+        txId = rzpPaymentId;
+      }
     }
 
     await prisma.$transaction(async (tx) => {
@@ -1674,7 +1781,7 @@ export class PoojaService {
         await tx.payment_transactions.create({
           data: {
             user_id: userId,
-            gateway_order_id: booking.booking_number,
+            gateway_order_id: gatewayOrderId,
             gateway_payment_id: txId,
             amount: paidAmount,
             payment_status: 'SUCCESS',
@@ -1691,7 +1798,7 @@ export class PoojaService {
           actor_id: userId,
           actor_role: 'CUSTOMER',
           reason: `Payment confirmed via ${paymentMethod} (Ref: ${txId})`,
-          metadata: { transactionId: txId, paymentMethod, walletBalanceAfter }
+          metadata: { transactionId: txId, gatewayOrderId, paymentMethod, walletBalanceAfter }
         }
       });
     });
@@ -2098,7 +2205,42 @@ export class PoojaService {
     };
   }
 
-  async adminCreatePooja(dto: CreatePoojaDto) {
+  async adminGetPoojaDetail(poojaId: string) {
+    const pooja = await prisma.poojas.findUnique({
+      where: { pooja_id: poojaId },
+      include: {
+        pooja_categories: true,
+        priests: true,
+        pooja_packages: {
+          where: { is_active: true },
+          orderBy: { price: 'asc' },
+        },
+        pooja_addons: {
+          where: { is_active: true },
+        },
+        pooja_slots: {
+          where: { is_active: true },
+          orderBy: [{ slot_date: 'asc' }, { start_time: 'asc' }],
+        },
+        pooja_faqs: {
+          where: { is_active: true },
+          orderBy: { sort_order: 'asc' },
+        },
+        pooja_participation_steps: {
+          where: { is_active: true },
+          orderBy: { step_number: 'asc' },
+        },
+      },
+    });
+
+    if (!pooja) {
+      throw new NotFoundError('Pooja not found', 'POOJA_NOT_FOUND');
+    }
+
+    return pooja;
+  }
+
+  async adminCreatePooja(dto: CreatePoojaDto & Record<string, any>) {
     const existing = await prisma.poojas.findUnique({
       where: { slug: dto.slug }
     });
@@ -2107,40 +2249,97 @@ export class PoojaService {
       throw new BadRequestError('Pooja slug already in use', 'SLUG_EXISTS');
     }
 
-    const created = await prisma.poojas.create({
-      data: {
-        category_id: dto.categoryId,
-        title: dto.title,
-        slug: dto.slug,
-        short_description: dto.shortDescription,
-        description: dto.description,
-        significance: dto.significance,
-        benefits: dto.benefits ?? [],
-        ritual_steps: dto.ritualSteps ?? [],
-        samagri_info: dto.samagriInfo,
-        instructions: dto.instructions,
-        supported_languages: dto.supportedLanguages ?? ['Hindi', 'Sanskrit', 'English'],
-        delivery_modes: dto.deliveryModes ?? ['ONLINE', 'TEMPLE'],
-        temple_name: dto.templeName,
-        temple_location: dto.templeLocation,
-        image_url: dto.imageUrl,
-        banner_url: dto.bannerUrl,
-        duration_minutes: dto.durationMinutes ?? 60,
-        lead_time_hours: dto.leadTimeHours ?? 24,
-        cancellation_policy: dto.cancellationPolicy,
-        cancellation_cutoff_hours: dto.cancellationCutoffHours ?? 24,
-        reschedule_cutoff_hours: dto.rescheduleCutoffHours ?? 12,
-        status: dto.status ?? 'DRAFT',
-        is_featured: dto.isFeatured ?? false,
-        pooja_process: (dto.poojaProcess as any) ?? undefined,
-        total_participants: dto.totalParticipants ?? 1250
+    const created = await prisma.$transaction(async (tx) => {
+      const p = await tx.poojas.create({
+        data: {
+          category_id: dto.categoryId,
+          title: dto.title,
+          slug: dto.slug,
+          short_description: dto.shortDescription,
+          description: dto.description,
+          significance: dto.significance,
+          about_mandir: dto.aboutMandir ?? null,
+          about_bhagwan: dto.aboutBhagwan ?? null,
+          benefits: dto.benefits ?? [],
+          why_perform_items: dto.whyPerformItems ?? [],
+          included_items: dto.includedItems ?? [],
+          ritual_steps: dto.ritualSteps ?? [],
+          samagri_info: dto.samagriInfo,
+          instructions: dto.instructions,
+          supported_languages: dto.supportedLanguages ?? ['Hindi', 'Sanskrit', 'English'],
+          delivery_modes: dto.deliveryModes ?? ['ONLINE', 'TEMPLE'],
+          temple_name: dto.templeName,
+          temple_location: dto.templeLocation,
+          image_url: dto.imageUrl,
+          banner_url: dto.bannerUrl ?? dto.imageUrl,
+          gallery_images: dto.galleryImages ?? [],
+          duration_minutes: dto.durationMinutes ?? 60,
+          lead_time_hours: dto.leadTimeHours ?? 24,
+          cancellation_policy: dto.cancellationPolicy,
+          cancellation_cutoff_hours: dto.cancellationCutoffHours ?? 24,
+          reschedule_cutoff_hours: dto.rescheduleCutoffHours ?? 12,
+          status: dto.status ?? 'DRAFT',
+          is_featured: dto.isFeatured ?? false,
+          primary_priest_id: dto.primaryPriestId ?? null,
+          pooja_process: (dto.poojaProcess as any) ?? undefined,
+          total_participants: dto.totalParticipants ?? 0,
+        },
+      });
+
+      if (Array.isArray(dto.packages) && dto.packages.length > 0) {
+        await tx.pooja_packages.createMany({
+          data: dto.packages.map((pkg: any) => ({
+            pooja_id: p.pooja_id,
+            package_code: pkg.packageCode ?? 'INDIVIDUAL',
+            title: pkg.title,
+            description: pkg.description ?? null,
+            price: pkg.price,
+            discount_price: pkg.discountPrice ?? null,
+            duration_minutes: pkg.durationMinutes ?? dto.durationMinutes ?? 60,
+            max_devotees: pkg.maxDevotees ?? 1,
+            samagri_included: pkg.samagriIncluded ?? true,
+            priest_level: pkg.priestLevel ?? 'SENIOR_ACHARYA',
+            delivery_mode: pkg.deliveryMode ?? 'ONLINE',
+            is_active: true,
+          })),
+        });
       }
+
+      if (Array.isArray(dto.slots) && dto.slots.length > 0) {
+        for (const s of dto.slots) {
+          await tx.pooja_slots.create({
+            data: {
+              pooja_id: p.pooja_id,
+              slot_date: new Date(`${s.slotDate}T00:00:00Z`),
+              start_time: s.startTime.slice(0, 8),
+              end_time: s.endTime.slice(0, 8),
+              max_capacity: s.maxCapacity ?? 10,
+              status: 'AVAILABLE',
+              is_active: true,
+            },
+          });
+        }
+      }
+
+      if (Array.isArray(dto.faqs) && dto.faqs.length > 0) {
+        await tx.pooja_faqs.createMany({
+          data: dto.faqs.map((f: any, idx: number) => ({
+            pooja_id: p.pooja_id,
+            question: f.question,
+            answer: f.answer,
+            sort_order: idx + 1,
+            is_active: true,
+          })),
+        });
+      }
+
+      return p;
     });
 
-    return created;
+    return this.adminGetPoojaDetail(created.pooja_id);
   }
 
-  async adminUpdatePooja(poojaId: string, dto: UpdatePoojaDto) {
+  async adminUpdatePooja(poojaId: string, dto: UpdatePoojaDto & Record<string, any>) {
     const existing = await prisma.poojas.findUnique({
       where: { pooja_id: poojaId }
     });
@@ -2149,39 +2348,146 @@ export class PoojaService {
       throw new NotFoundError('Pooja not found', 'POOJA_NOT_FOUND');
     }
 
-    const updated = await prisma.poojas.update({
-      where: { pooja_id: poojaId },
-      data: {
-        category_id: dto.categoryId ?? existing.category_id,
-        title: dto.title ?? existing.title,
-        slug: dto.slug ?? existing.slug,
-        short_description: dto.shortDescription ?? existing.short_description,
-        description: dto.description ?? existing.description,
-        significance: dto.significance ?? existing.significance,
-        benefits: dto.benefits ?? existing.benefits,
-        ritual_steps: dto.ritualSteps ?? existing.ritual_steps,
-        samagri_info: dto.samagriInfo ?? existing.samagri_info,
-        instructions: dto.instructions ?? existing.instructions,
-        supported_languages: dto.supportedLanguages ?? existing.supported_languages,
-        delivery_modes: dto.deliveryModes ?? existing.delivery_modes,
-        temple_name: dto.templeName ?? existing.temple_name,
-        temple_location: dto.templeLocation ?? existing.temple_location,
-        image_url: dto.imageUrl ?? existing.image_url,
-        banner_url: dto.bannerUrl ?? existing.banner_url,
-        duration_minutes: dto.durationMinutes ?? existing.duration_minutes,
-        lead_time_hours: dto.leadTimeHours ?? existing.lead_time_hours,
-        cancellation_policy: dto.cancellationPolicy ?? existing.cancellation_policy,
-        cancellation_cutoff_hours: dto.cancellationCutoffHours ?? existing.cancellation_cutoff_hours,
-        reschedule_cutoff_hours: dto.rescheduleCutoffHours ?? existing.reschedule_cutoff_hours,
-        status: dto.status ?? existing.status,
-        is_featured: dto.isFeatured ?? existing.is_featured,
-        pooja_process: (dto.poojaProcess as any) ?? (existing as any).pooja_process,
-        total_participants: dto.totalParticipants ?? (existing as any).total_participants,
-        updated_at: new Date()
+    await prisma.$transaction(async (tx) => {
+      await tx.poojas.update({
+        where: { pooja_id: poojaId },
+        data: {
+          category_id: dto.categoryId ?? existing.category_id,
+          title: dto.title ?? existing.title,
+          slug: dto.slug ?? existing.slug,
+          short_description: dto.shortDescription !== undefined ? dto.shortDescription : existing.short_description,
+          description: dto.description !== undefined ? dto.description : existing.description,
+          significance: dto.significance !== undefined ? dto.significance : existing.significance,
+          about_mandir: dto.aboutMandir !== undefined ? dto.aboutMandir : existing.about_mandir,
+          about_bhagwan: dto.aboutBhagwan !== undefined ? dto.aboutBhagwan : existing.about_bhagwan,
+          benefits: dto.benefits ?? existing.benefits,
+          why_perform_items: dto.whyPerformItems !== undefined ? dto.whyPerformItems : (existing.why_perform_items as any),
+          included_items: dto.includedItems !== undefined ? dto.includedItems : (existing.included_items as any),
+          ritual_steps: dto.ritualSteps ?? existing.ritual_steps,
+          samagri_info: dto.samagriInfo !== undefined ? dto.samagriInfo : existing.samagri_info,
+          instructions: dto.instructions !== undefined ? dto.instructions : existing.instructions,
+          supported_languages: dto.supportedLanguages ?? existing.supported_languages,
+          delivery_modes: dto.deliveryModes ?? existing.delivery_modes,
+          temple_name: dto.templeName !== undefined ? dto.templeName : existing.temple_name,
+          temple_location: dto.templeLocation !== undefined ? dto.templeLocation : existing.temple_location,
+          image_url: dto.imageUrl !== undefined ? dto.imageUrl : existing.image_url,
+          banner_url: dto.bannerUrl !== undefined ? dto.bannerUrl : existing.banner_url,
+          gallery_images: dto.galleryImages !== undefined ? dto.galleryImages : (existing.gallery_images as any),
+          duration_minutes: dto.durationMinutes ?? existing.duration_minutes,
+          lead_time_hours: dto.leadTimeHours ?? existing.lead_time_hours,
+          cancellation_policy: dto.cancellationPolicy !== undefined ? dto.cancellationPolicy : existing.cancellation_policy,
+          cancellation_cutoff_hours: dto.cancellationCutoffHours ?? existing.cancellation_cutoff_hours,
+          reschedule_cutoff_hours: dto.rescheduleCutoffHours ?? existing.reschedule_cutoff_hours,
+          status: dto.status ?? existing.status,
+          is_featured: dto.isFeatured ?? existing.is_featured,
+          primary_priest_id: dto.primaryPriestId !== undefined ? dto.primaryPriestId : existing.primary_priest_id,
+          pooja_process: (dto.poojaProcess as any) ?? (existing as any).pooja_process,
+          total_participants: dto.totalParticipants ?? (existing as any).total_participants,
+          updated_at: new Date(),
+        },
+      });
+
+      if (Array.isArray(dto.packages)) {
+        const keepIds: string[] = [];
+        for (const pkg of dto.packages) {
+          if (pkg.packageId) {
+            keepIds.push(pkg.packageId);
+            await tx.pooja_packages.update({
+              where: { package_id: pkg.packageId },
+              data: {
+                package_code: pkg.packageCode ?? 'INDIVIDUAL',
+                title: pkg.title,
+                description: pkg.description ?? null,
+                price: pkg.price,
+                discount_price: pkg.discountPrice ?? null,
+                max_devotees: pkg.maxDevotees ?? 1,
+                is_active: true,
+              },
+            });
+          } else {
+            const createdPkg = await tx.pooja_packages.create({
+              data: {
+                pooja_id: poojaId,
+                package_code: pkg.packageCode ?? 'INDIVIDUAL',
+                title: pkg.title,
+                description: pkg.description ?? null,
+                price: pkg.price,
+                discount_price: pkg.discountPrice ?? null,
+                max_devotees: pkg.maxDevotees ?? 1,
+                samagri_included: true,
+                priest_level: 'SENIOR_ACHARYA',
+                delivery_mode: 'ONLINE',
+                is_active: true,
+              },
+            });
+            keepIds.push(createdPkg.package_id);
+          }
+        }
+        await tx.pooja_packages.updateMany({
+          where: {
+            pooja_id: poojaId,
+            ...(keepIds.length > 0 ? { package_id: { notIn: keepIds } } : {}),
+          },
+          data: { is_active: false },
+        });
+      }
+
+      if (Array.isArray(dto.slots)) {
+        const keepSlotIds: string[] = [];
+        for (const s of dto.slots) {
+          const slotDate = new Date(`${s.slotDate}T00:00:00Z`);
+          const startTime = s.startTime.slice(0, 8);
+          const endTime = s.endTime.slice(0, 8);
+          const existingSlot = await tx.pooja_slots.findFirst({
+            where: { pooja_id: poojaId, slot_date: slotDate, start_time: startTime, end_time: endTime },
+          });
+          if (existingSlot) {
+            keepSlotIds.push(existingSlot.slot_id);
+            await tx.pooja_slots.update({
+              where: { slot_id: existingSlot.slot_id },
+              data: { is_active: true, max_capacity: s.maxCapacity ?? existingSlot.max_capacity },
+            });
+          } else {
+            const createdSlot = await tx.pooja_slots.create({
+              data: {
+                pooja_id: poojaId,
+                slot_date: slotDate,
+                start_time: startTime,
+                end_time: endTime,
+                max_capacity: s.maxCapacity ?? 10,
+                status: 'AVAILABLE',
+                is_active: true,
+              },
+            });
+            keepSlotIds.push(createdSlot.slot_id);
+          }
+        }
+        await tx.pooja_slots.updateMany({
+          where: {
+            pooja_id: poojaId,
+            ...(keepSlotIds.length > 0 ? { slot_id: { notIn: keepSlotIds } } : {}),
+          },
+          data: { is_active: false },
+        });
+      }
+
+      if (Array.isArray(dto.faqs)) {
+        await tx.pooja_faqs.deleteMany({ where: { pooja_id: poojaId } });
+        if (dto.faqs.length > 0) {
+          await tx.pooja_faqs.createMany({
+            data: dto.faqs.map((f: any, idx: number) => ({
+              pooja_id: poojaId,
+              question: f.question,
+              answer: f.answer,
+              sort_order: idx + 1,
+              is_active: true,
+            })),
+          });
+        }
       }
     });
 
-    return updated;
+    return this.adminGetPoojaDetail(poojaId);
   }
 
   async adminSetPoojaStatus(poojaId: string, status: string) {
@@ -2425,6 +2731,16 @@ export class PoojaService {
       });
     });
 
+    void pushNotificationService.sendToUser(booking.user_id, {
+      title: 'Priest Assigned for Your Pooja',
+      body: `${priest.name} has been assigned to booking #${booking.booking_number}.`,
+      channelId: 'poojas',
+      data: {
+        type: 'POOJA_PRIEST_ASSIGNED',
+        bookingId,
+      },
+    });
+
     return {
       bookingId,
       priestId,
@@ -2463,6 +2779,17 @@ export class PoojaService {
       });
     });
 
+    void pushNotificationService.sendToUser(booking.user_id, {
+      title: 'Pooja Booking Update',
+      body: `Booking #${booking.booking_number} is now ${status}.`,
+      channelId: 'poojas',
+      data: {
+        type: 'POOJA_STATUS_UPDATED',
+        bookingId,
+        status,
+      },
+    });
+
     return {
       bookingId,
       status,
@@ -2492,43 +2819,12 @@ export class PoojaService {
   }
 
   async adminProcessRefund(bookingId: string, refundAmount: number, adminUserId: bigint, reason?: string) {
-    const booking = await prisma.pooja_bookings.findUnique({
-      where: { booking_id: bookingId }
-    });
-
-    if (!booking) {
-      throw new NotFoundError('Booking not found', 'BOOKING_NOT_FOUND');
-    }
-
-    await prisma.$transaction(async (tx) => {
-      await tx.pooja_bookings.update({
-        where: { booking_id: bookingId },
-        data: {
-          refund_amount: refundAmount,
-          refund_status: 'REFUNDED',
-          status: 'REFUNDED',
-          updated_at: new Date()
-        }
-      });
-
-      await tx.pooja_booking_audit.create({
-        data: {
-          booking_id: bookingId,
-          from_status: booking.status,
-          to_status: 'REFUNDED',
-          actor_id: adminUserId,
-          actor_role: 'ADMIN',
-          reason: reason ?? `Refund of INR ${refundAmount} processed by admin`
-        }
-      });
-    });
-
-    return {
+    return refundService.initiateAdminBookingRefund({
       bookingId,
       refundAmount,
-      refundStatus: 'REFUNDED',
-      message: 'Refund recorded and processed'
-    };
+      adminUserId,
+      reason
+    });
   }
 
   async adminGetBookingAudit(bookingId: string) {

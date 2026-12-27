@@ -19,7 +19,7 @@ const optionalGatewayEnum = z.preprocess(
     const cleaned = emptyToUndefined(val);
     return typeof cleaned === 'string' ? cleaned.trim().toUpperCase() : cleaned;
   },
-  z.enum(['RAZORPAY', 'CASHFREE', 'PAYTM']).optional()
+  z.enum(['RAZORPAY']).optional()
 );
 
 export const topupOrderSchema = z
@@ -217,7 +217,8 @@ export const adminAdjustmentSchema = z.object({
   amount: z.coerce.number().positive('Adjustment amount must be positive'),
   accountType: z.enum(['REAL', 'PROMOTIONAL', 'REFUND']).default('REAL'),
   reason: z.string().min(5, 'A clear reason for the administrative adjustment is required').max(255),
-  referenceNo: z.string().max(100).optional()
+  referenceNo: z.string().max(100).optional(),
+  idempotencyKey: z.string().min(4).max(150).optional()
 });
 
 export const adminBlockSchema = z.object({

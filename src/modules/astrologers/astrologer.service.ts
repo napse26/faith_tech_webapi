@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database';
-import { BadRequestError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { BadRequestError, ConflictError, NotFoundError, ForbiddenError } from '../../common/errors/app-error';
+import { withApplicationTokenRetry } from '../../common/utils/application-token';
 import { appCache } from '../../common/utils/cache';
 import { presenceService } from '../astrologer-presence/services/presence.service';
 import { PublicAstrologerPresence } from '../astrologer-presence/types/presence.types';
@@ -27,6 +28,7 @@ import {
   AdminVerifyDocumentDto,
   AstrologerFilterQuery
 } from './astrologer.types';
+import { AdminCreateAstrologerDto, AdminMakePriestDto } from './astrologer.schemas';
 
 export class AstrologerService {
   // Helper: Find astrologer by userId
@@ -1358,17 +1360,38 @@ export class AstrologerService {
 
     const where: any = {};
     if (query.onboardingStatus) {
-      where.onboarding_status = query.onboardingStatus;
+      const st = query.onboardingStatus.toUpperCase();
+      if (st === 'LIVE') {
+        where.onboarding_status = { in: ['SELECTED', 'APPROVED'] };
+        where.go_live_approved = true;
+      } else if (st === 'PENDING_GO_LIVE') {
+        where.onboarding_status = { in: ['SELECTED', 'APPROVED'] };
+        where.go_live_approved = false;
+      } else if (st === 'UNDER_EVALUATION') {
+        where.onboarding_status = { in: ['UNDER_EVALUATION', 'EVALUATION_COMPLETED'] };
+      } else {
+        where.onboarding_status = st;
+      }
     }
     if (query.search) {
       where.OR = [
         { display_name: { contains: query.search, mode: 'insensitive' } },
         { legal_name: { contains: query.search, mode: 'insensitive' } },
-        { city: { contains: query.search, mode: 'insensitive' } }
+        { city: { contains: query.search, mode: 'insensitive' } },
+        {
+          users_astrologers_user_idTousers: {
+            is: {
+              OR: [
+                { mobile_no: { contains: query.search, mode: 'insensitive' } },
+                { email: { contains: query.search, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
       ];
     }
 
-    const [total, applications] = await Promise.all([
+    const [total, applications, groupedCounts] = await Promise.all([
       prisma.astrologers.count({ where }),
       prisma.astrologers.findMany({
         where,
@@ -1386,13 +1409,71 @@ export class AstrologerService {
           },
           astrologer_specializations: { include: { specializations: true } }
         }
-      })
+      }),
+      prisma.astrologers.groupBy({
+        by: ['onboarding_status', 'go_live_approved'],
+        _count: { _all: true },
+      }),
     ]);
 
+    const statusCounts: Record<string, number> = {
+      ALL: 0,
+      DRAFT: 0,
+      SUBMITTED: 0,
+      UNDER_REVIEW: 0,
+      ACTION_REQUIRED: 0,
+      PROFILE_SHORTLISTED: 0,
+      UNDER_EVALUATION: 0,
+      PENDING_GO_LIVE: 0,
+      LIVE: 0,
+      REJECTED: 0,
+      SUSPENDED: 0,
+    };
+
+    for (const row of groupedCounts) {
+      const count = row._count._all;
+      statusCounts.ALL += count;
+      const st = (row.onboarding_status || 'DRAFT').toUpperCase();
+      if (st === 'SELECTED' || st === 'APPROVED') {
+        if (row.go_live_approved) statusCounts.LIVE += count;
+        else statusCounts.PENDING_GO_LIVE += count;
+      } else if (st === 'UNDER_EVALUATION' || st === 'EVALUATION_COMPLETED') {
+        statusCounts.UNDER_EVALUATION += count;
+      } else if (st in statusCounts) {
+        statusCounts[st] += count;
+      }
+    }
+
+    const astroIds = applications.map((a) => a.astrologer_id);
+    const userIds = applications.map((a) => a.user_id);
+    const linkedPriests =
+      astroIds.length > 0
+        ? await prisma.priests.findMany({
+            where: {
+              OR: [
+                { astrologer_id: { in: astroIds } },
+                { user_id: { in: userIds } },
+              ],
+            },
+            select: { priest_id: true, astrologer_id: true, user_id: true },
+          })
+        : [];
+    const priestByAstro = new Map<string, string>();
+    const priestByUser = new Map<string, string>();
+    for (const p of linkedPriests) {
+      if (p.astrologer_id) priestByAstro.set(String(p.astrologer_id), p.priest_id);
+      if (p.user_id) priestByUser.set(String(p.user_id), p.priest_id);
+    }
+
     return {
+      statusCounts,
       applications: applications.map(a => ({
         astrologerId: a.astrologer_id,
         userId: a.user_id,
+        linkedPriestId:
+          priestByAstro.get(String(a.astrologer_id)) ??
+          priestByUser.get(String(a.user_id)) ??
+          null,
         displayName: a.display_name,
         legalName: a.legal_name,
         mobileNumber: a.users_astrologers_user_idTousers?.mobile_no,
@@ -1403,7 +1484,11 @@ export class AstrologerService {
         onboardingStatus: a.onboarding_status,
         isVerified: a.is_verified,
         isOnline: a.is_online,
+        goLiveApproved: Boolean(a.go_live_approved),
+        draftStep: a.draft_step ?? 1,
         submittedAt: a.submitted_at,
+        reviewedAt: a.reviewed_at,
+        goLiveApprovedAt: a.go_live_approved_at,
         createdOn: a.created_on,
         specializations: a.astrologer_specializations.map((s: any) => s.specializations?.specialization_name)
       })),
@@ -1435,6 +1520,9 @@ export class AstrologerService {
         astrologer_kyc: true,
         astrologer_qualifications: true,
         astrologer_documents: true,
+        astrologer_interviews: {
+          orderBy: { created_at: 'desc' }
+        },
         astrologer_status_history: {
           orderBy: { created_at: 'desc' },
           include: {
@@ -1450,7 +1538,262 @@ export class AstrologerService {
       throw new NotFoundError('Astrologer application not found', 'ASTROLOGER_NOT_FOUND');
     }
 
-    return astro;
+    const linkedPriest = await prisma.priests.findFirst({
+      where: {
+        OR: [{ astrologer_id: astrologerId }, { user_id: astro.user_id }],
+      },
+    });
+
+    return {
+      ...astro,
+      linked_priest: linkedPriest,
+    };
+  }
+
+  async adminCreateAstrologer(adminUserId: bigint, dto: AdminCreateAstrologerDto) {
+    const rawDigits = dto.mobileNumber.replace(/\D/g, '');
+    if (rawDigits.length < 10 || rawDigits.length > 15) {
+      throw new BadRequestError('Enter a valid 10 to 15 digit mobile number', 'INVALID_MOBILE');
+    }
+    const e164 = dto.mobileNumber.trim().startsWith('+')
+      ? `+${rawDigits}`
+      : rawDigits.length === 10
+        ? `+91${rawDigits}`
+        : `+${rawDigits}`;
+    const candidates = Array.from(new Set([e164, rawDigits, rawDigits.slice(-10)]));
+
+    const existingUser = await prisma.users.findFirst({
+      where: { mobile_no: { in: candidates } },
+      include: { astrologers_astrologers_user_idTousers: true },
+    });
+
+    if (existingUser?.astrologers_astrologers_user_idTousers) {
+      throw new ConflictError(
+        'An astrologer profile already exists for this mobile number',
+        'ASTROLOGER_ALREADY_EXISTS'
+      );
+    }
+
+    const isDirectLive = dto.mode === 'DIRECT_LIVE';
+    const now = new Date();
+
+    const created = await withApplicationTokenRetry(
+      (applicationToken) =>
+        prisma.$transaction(async (tx) => {
+      let user = existingUser;
+      if (!user) {
+        const createdUser = await tx.users.create({
+          data: {
+            mobile_no: e164,
+            email: dto.email ?? null,
+            full_name: dto.legalName ?? dto.displayName,
+            status: 'ACTIVE',
+            is_mobile_verified: true,
+          },
+          include: { astrologers_astrologers_user_idTousers: true },
+        });
+        user = createdUser;
+      }
+
+      const existingRole = await tx.user_roles.findFirst({
+        where: { user_id: user.user_id, role_id: 2 },
+      });
+      if (!existingRole) {
+        await tx.user_roles.create({
+          data: { user_id: user.user_id, role_id: 2 },
+        });
+      }
+
+      const astro = await tx.astrologers.create({
+        data: {
+          user_id: user.user_id,
+          display_name: dto.displayName.trim(),
+          legal_name: dto.legalName?.trim() || dto.displayName.trim(),
+          gender: dto.gender ?? null,
+          date_of_birth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
+          city: dto.city?.trim() || null,
+          state: dto.state?.trim() || null,
+          country: dto.country?.trim() || 'India',
+          astrology_tradition: dto.astrologyTradition?.trim() || null,
+          experience_years: dto.experienceYears ?? 0,
+          learning_source: dto.learningSource?.trim() || null,
+          qualification: dto.qualification?.trim() || null,
+          institute_or_guru_name: dto.instituteOrGuruName?.trim() || null,
+          about_me: dto.aboutMe?.trim() || null,
+          profile_image: dto.profileImage?.trim() || null,
+          instagram_url: dto.instagramUrl?.trim() || null,
+          youtube_url: dto.youtubeUrl?.trim() || null,
+          daily_hours_available: dto.dailyHoursAvailable ?? 6,
+          preferred_shift: dto.preferredShift ?? 'EVENING',
+          has_full_time_job: dto.hasFullTimeJob ?? false,
+          active_on_another_app: dto.activeOnAnotherApp ?? false,
+          chat_consultations_enabled: dto.chatConsultationsEnabled ?? true,
+          audio_consultations_enabled: dto.audioConsultationsEnabled ?? true,
+          video_consultations_enabled: dto.videoConsultationsEnabled ?? true,
+          chat_rate: dto.chatRate ?? 0,
+          call_rate: dto.callRate ?? 0,
+          video_rate: dto.videoRate ?? 0,
+          commission_percentage: dto.commissionPercentage ?? null,
+          rate_tier_label: dto.rateTierLabel?.trim() || 'Tier 1',
+          is_featured: dto.isFeatured ?? false,
+          is_recommended: dto.isRecommended ?? false,
+          top_specialties: dto.topSpecialties ?? dto.specializationNames ?? [],
+          onboarding_status: 'SELECTED',
+          is_verified: true,
+          verification_date: now,
+          submitted_at: now,
+          reviewed_at: now,
+          reviewed_by: adminUserId,
+          application_token: applicationToken,
+          draft_step: 5,
+          live_welcome_acknowledged: isDirectLive,
+          go_live_approved: isDirectLive,
+          go_live_approved_at: isDirectLive ? now : null,
+          admin_notes:
+            dto.adminNotes?.trim() ||
+            (isDirectLive
+              ? 'Directly added and approved for Go-Live by administrator'
+              : 'Invited by administrator; awaiting post-selection KYC and profile setup'),
+          created_on: now,
+          updated_on: now,
+        },
+      });
+
+      if (dto.specializationNames && dto.specializationNames.length > 0) {
+        const specs = await tx.specializations.findMany({
+          where: { specialization_name: { in: dto.specializationNames } },
+        });
+        if (specs.length > 0) {
+          await tx.astrologer_specializations.createMany({
+            data: specs.map((s) => ({
+              astrologer_id: astro.astrologer_id,
+              specialization_id: s.specialization_id,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
+      if (dto.languageNames && dto.languageNames.length > 0) {
+        const langs = await tx.languages.findMany({
+          where: { language_name: { in: dto.languageNames } },
+        });
+        if (langs.length > 0) {
+          await tx.astrologer_languages.createMany({
+            data: langs.map((l) => ({
+              astrologer_id: astro.astrologer_id,
+              language_id: l.language_id,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
+      await tx.astrologer_status_history.create({
+        data: {
+          astrologer_id: astro.astrologer_id,
+          from_status: null,
+          to_status: 'SELECTED',
+          actor_id: adminUserId,
+          actor_role: 'ADMIN',
+          reason: isDirectLive
+            ? 'Directly added and approved live by administrator (onboarding bypassed)'
+            : 'Directly invited by administrator (onboarding bypassed; awaiting KYC & rates)',
+        },
+      });
+
+      return { astro, user };
+    }),
+    { prefix: 'ADM' }
+  );
+
+    return {
+      astrologerId: created.astro.astrologer_id,
+      userId: created.user.user_id,
+      displayName: created.astro.display_name,
+      mobileNumber: created.user.mobile_no,
+      applicationToken: created.astro.application_token,
+      onboardingStatus: created.astro.onboarding_status,
+      goLiveApproved: Boolean(created.astro.go_live_approved),
+      mode: dto.mode,
+      message: isDirectLive
+        ? 'Astrologer added and approved for Go-Live'
+        : 'Astrologer invited; they can now log in via OTP to complete KYC & rates',
+    };
+  }
+
+  async adminMakePriest(astrologerId: bigint, dto: AdminMakePriestDto) {
+    const astro = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      include: {
+        users_astrologers_user_idTousers: {
+          select: { user_id: true, mobile_no: true, email: true },
+        },
+      },
+    });
+    if (!astro) {
+      throw new NotFoundError('Astrologer not found', 'ASTROLOGER_NOT_FOUND');
+    }
+
+    const existing = await prisma.priests.findFirst({
+      where: {
+        OR: [{ astrologer_id: astrologerId }, { user_id: astro.user_id }],
+      },
+    });
+
+    const user = astro.users_astrologers_user_idTousers;
+    if (existing) {
+      const updated = await prisma.priests.update({
+        where: { priest_id: existing.priest_id },
+        data: {
+          astrologer_id: astrologerId,
+          user_id: astro.user_id,
+          ...(dto.templeAffiliation !== undefined
+            ? { temple_affiliation: dto.templeAffiliation }
+            : {}),
+          ...(dto.qualification !== undefined ? { qualification: dto.qualification } : {}),
+          ...(dto.experienceYears !== undefined
+            ? { experience_years: dto.experienceYears }
+            : {}),
+          ...(dto.city !== undefined ? { city: dto.city } : {}),
+          ...(dto.verifiedSinceYear !== undefined
+            ? { verified_since_year: dto.verifiedSinceYear }
+            : {}),
+          is_active: true,
+        },
+      });
+      return {
+        priestId: updated.priest_id,
+        astrologerId,
+        fullName: updated.name,
+        message: 'Astrologer linked and updated as Priest',
+      };
+    }
+
+    const created = await prisma.priests.create({
+      data: {
+        user_id: astro.user_id,
+        astrologer_id: astrologerId,
+        name: astro.display_name,
+        phone: user?.mobile_no ?? null,
+        email: user?.email ?? null,
+        qualification: dto.qualification?.trim() || astro.qualification || 'Vedic Acharya',
+        temple_affiliation: dto.templeAffiliation?.trim() || null,
+        city: dto.city?.trim() || astro.city || null,
+        experience_years: dto.experienceYears ?? astro.experience_years ?? 5,
+        verified_since_year: dto.verifiedSinceYear ?? new Date().getFullYear(),
+        avatar_url: astro.profile_image ?? null,
+        is_verified: true,
+        is_active: true,
+      },
+    });
+
+    return {
+      priestId: created.priest_id,
+      astrologerId,
+      fullName: created.name,
+      message: 'Astrologer enabled as Priest successfully',
+    };
   }
 
   async adminRequestChanges(astrologerId: bigint, adminUserId: bigint, dto: AdminRequestChangesDto) {
@@ -2013,6 +2356,156 @@ export class AstrologerService {
     });
 
     return history;
+  }
+
+  /**
+   * Read-only performance aggregation for an astrologer across chat sessions & approved reviews.
+   */
+  async adminGetPerformance(astrologerId: bigint) {
+    const astrologer = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      select: {
+        astrologer_id: true,
+        avg_rating: true,
+        total_reviews: true,
+        total_call_minutes: true,
+        total_video_minutes: true,
+      },
+    });
+    if (!astrologer) {
+      const err = new Error('Astrologer not found') as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const [totalRequested, acceptedCount, completedAgg, reviewAgg] = await Promise.all([
+      prisma.chat_sessions.count({ where: { astrologer_id: astrologerId } }),
+      prisma.chat_sessions.count({
+        where: { astrologer_id: astrologerId, accepted_at: { not: null } },
+      }),
+      prisma.chat_sessions.aggregate({
+        where: {
+          astrologer_id: astrologerId,
+          status: { in: ['COMPLETED', 'ENDED'] },
+        },
+        _count: { chat_session_id: true },
+        _sum: {
+          billable_minutes: true,
+          gross_amount: true,
+          platform_commission: true,
+          astrologer_earning: true,
+        },
+      }),
+      prisma.common_reviews.aggregate({
+        where: { astrologer_id: astrologerId, review_status: 'APPROVED' },
+        _count: { review_id: true },
+        _avg: { rating: true },
+      }),
+    ]);
+
+    const totalConsultations = completedAgg._count.chat_session_id ?? 0;
+    const chatMinutes = Number(completedAgg._sum.billable_minutes ?? 0);
+    const totalMinutes =
+      chatMinutes +
+      Number(astrologer.total_call_minutes ?? 0) +
+      Number(astrologer.total_video_minutes ?? 0);
+
+    return {
+      totalConsultations,
+      totalMinutes,
+      grossBillingInr: Number(completedAgg._sum.gross_amount ?? 0).toFixed(2),
+      platformCommissionInr: Number(completedAgg._sum.platform_commission ?? 0).toFixed(2),
+      netEarningsInr: Number(completedAgg._sum.astrologer_earning ?? 0).toFixed(2),
+      acceptanceRatePct:
+        totalRequested > 0 ? Math.round((acceptedCount / totalRequested) * 100) : 0,
+      avgRating: Number(reviewAgg._avg.rating ?? astrologer.avg_rating ?? 0),
+      totalReviews: reviewAgg._count.review_id ?? Number(astrologer.total_reviews ?? 0),
+    };
+  }
+
+  /**
+   * Post-approval edit: per-astrologer commission & rate overrides (no admin cap), featured flag, tier, notes.
+   */
+  async adminUpdatePostApproval(
+    astrologerId: bigint,
+    adminUserId: bigint,
+    dto: {
+      commissionPercentage?: number | null;
+      chatRate?: number;
+      callRate?: number;
+      videoRate?: number;
+      isFeatured?: boolean;
+      rateTierLabel?: string | null;
+      adminNotes?: string | null;
+    }
+  ) {
+    const existing = await prisma.astrologers.findUnique({
+      where: { astrologer_id: astrologerId },
+      select: {
+        astrologer_id: true,
+        onboarding_status: true,
+        commission_percentage: true,
+        chat_rate: true,
+        call_rate: true,
+        video_rate: true,
+        is_featured: true,
+        rate_tier_label: true,
+        admin_notes: true,
+      },
+    });
+    if (!existing) {
+      const err = new Error('Astrologer not found') as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const data: Record<string, unknown> = {
+      updated_on: new Date(),
+      reviewed_by: adminUserId,
+      reviewed_at: new Date(),
+    };
+    if (dto.commissionPercentage !== undefined) {
+      data.commission_percentage = dto.commissionPercentage;
+    }
+    if (dto.chatRate !== undefined) data.chat_rate = dto.chatRate;
+    if (dto.callRate !== undefined) data.call_rate = dto.callRate;
+    if (dto.videoRate !== undefined) data.video_rate = dto.videoRate;
+    if (dto.isFeatured !== undefined) data.is_featured = dto.isFeatured;
+    if (dto.rateTierLabel !== undefined) data.rate_tier_label = dto.rateTierLabel;
+    if (dto.adminNotes !== undefined) data.admin_notes = dto.adminNotes;
+
+    const updated = await prisma.astrologers.update({
+      where: { astrologer_id: astrologerId },
+      data,
+    });
+
+    await prisma.astrologer_status_history.create({
+      data: {
+        astrologer_id: astrologerId,
+        from_status: existing.onboarding_status,
+        to_status: existing.onboarding_status ?? 'PENDING',
+        actor_id: adminUserId,
+        actor_role: 'ADMIN',
+        reason: `Post-approval settings updated (commission=${String(updated.commission_percentage ?? 'default')}, chat=${String(updated.chat_rate ?? '-')}, call=${String(updated.call_rate ?? '-')}, video=${String(updated.video_rate ?? '-')}, featured=${String(updated.is_featured)})`,
+      },
+    });
+
+    return {
+      before: {
+        ...existing,
+        astrologer_id: String(existing.astrologer_id),
+      },
+      after: {
+        astrologer_id: String(updated.astrologer_id),
+        commission_percentage: updated.commission_percentage,
+        chat_rate: updated.chat_rate,
+        call_rate: updated.call_rate,
+        video_rate: updated.video_rate,
+        is_featured: updated.is_featured,
+        rate_tier_label: updated.rate_tier_label,
+        admin_notes: updated.admin_notes,
+      },
+    };
   }
 }
 

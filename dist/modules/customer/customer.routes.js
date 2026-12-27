@@ -51,6 +51,8 @@ router.get('/sessions', customer_controller_1.customerController.getSessions);
 router.delete('/sessions/:sessionId', customer_controller_1.customerController.revokeSession);
 router.post('/sessions/revoke-all', customer_controller_1.customerController.revokeOtherSessions);
 router.get('/devices', customer_controller_1.customerController.getDevices);
+router.post('/devices/token', customer_controller_1.customerController.registerDeviceToken);
+router.delete('/devices/token', customer_controller_1.customerController.unregisterDeviceToken);
 router.delete('/devices/:deviceId', customer_controller_1.customerController.removeDevice);
 // =========================================================================
 // 8. SECURITY & LOGOUT

@@ -37,6 +37,29 @@ export class AdminAstrologerController {
     }
   }
 
+  async createAstrologer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await astrologerService.adminCreateAstrologer(req.user!.userId, req.body);
+      res.status(201).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async makePriest(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminMakePriest(astrologerId, req.body);
+      res.status(200).json(
+        createSuccessResponse(result, result.message, req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async requestChanges(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const astrologerId = BigInt(req.params.astrologerId as string);
@@ -164,6 +187,34 @@ export class AdminAstrologerController {
       const result = await astrologerService.adminGetAuditHistory(astrologerId);
       res.status(200).json(
         createSuccessResponse(result, 'Audit history retrieved successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getPerformance(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminGetPerformance(astrologerId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Astrologer performance retrieved successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async updatePostApproval(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const astrologerId = BigInt(req.params.astrologerId as string);
+      const result = await astrologerService.adminUpdatePostApproval(
+        astrologerId,
+        req.user!.userId,
+        req.body
+      );
+      res.status(200).json(
+        createSuccessResponse(result, 'Astrologer profile updated successfully', req.traceId)
       );
     } catch (error) {
       next(error);

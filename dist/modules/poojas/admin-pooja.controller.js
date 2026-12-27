@@ -19,6 +19,15 @@ class AdminPoojaController {
             next(error);
         }
     }
+    async getPoojaDetail(req, res, next) {
+        try {
+            const result = await pooja_service_1.poojaService.adminGetPoojaDetail(req.params.poojaId);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Admin pooja details retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     async createPooja(req, res, next) {
         try {
             const result = await pooja_service_1.poojaService.adminCreatePooja(req.body);

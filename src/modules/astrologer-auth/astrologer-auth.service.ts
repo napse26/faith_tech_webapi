@@ -49,10 +49,7 @@ const ASTROLOGER_AUTH_TX_OPTIONS = {
   timeout: 20000,
 } as const;
 
-function generateApplicationToken(): string {
-  const num = crypto.randomInt(100000, 1000000);
-  return `#AP-${num}`;
-}
+import { withApplicationTokenRetry } from '../../common/utils/application-token';
 
 export class AstrologerAuthService {
   private smsProvider = getSmsProvider();
@@ -310,7 +307,8 @@ export class AstrologerAuthService {
     const otpHash = this.formatSaltedOtpHash(rawOtp);
     const expiresAt = new Date(Date.now() + expirySeconds * 1000);
 
-    const { user, astro, isNewRegistration } = await prisma.$transaction(async (tx) => {
+    const { user, astro, isNewRegistration } = await withApplicationTokenRetry((appToken) =>
+      prisma.$transaction(async (tx) => {
       const existingUser = await astrologerAuthRepository.findUserForRegistration(
         phone.candidates,
         tx
@@ -379,7 +377,6 @@ export class AstrologerAuthService {
 
       if (!astroRecord) {
         createdNewProfile = true;
-        const appToken = generateApplicationToken();
         const created = await tx.astrologers.create({
           data: {
             user_id: userRecord.user_id,
@@ -415,7 +412,7 @@ export class AstrologerAuthService {
         // Ensure existing draft/profile always has an application token
         astroRecord = await tx.astrologers.update({
           where: { astrologer_id: astroRecord.astrologer_id },
-          data: { application_token: generateApplicationToken() },
+          data: { application_token: appToken },
           select: {
             astrologer_id: true,
             onboarding_status: true,
@@ -447,7 +444,7 @@ export class AstrologerAuthService {
         astro: astroRecord,
         isNewRegistration: createdNewProfile,
       };
-    }, ASTROLOGER_AUTH_TX_OPTIONS);
+    }, ASTROLOGER_AUTH_TX_OPTIONS));
 
     try {
       await this.smsProvider.sendOtp(

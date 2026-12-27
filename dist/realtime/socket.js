@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.getCorsOrigins = getCorsOrigins;
 exports.initSocketIO = initSocketIO;
 exports.getSocketIO = getSocketIO;
 exports.closeSocketIO = closeSocketIO;
@@ -12,12 +13,18 @@ const redis_1 = require("../config/redis");
 const logger_1 = require("../common/utils/logger");
 const presence_gateway_1 = require("../modules/astrologer-presence/sockets/presence.gateway");
 const chat_service_1 = require("../modules/chat/chat.service");
+const rbac_resolver_service_1 = require("../modules/admin-rbac/rbac-resolver.service");
 let io = null;
 let redisPubClient = null;
 let redisSubClient = null;
 function getCorsOrigins() {
-    const allowlist = [env_1.env.FRONTEND_ASTROLOGER_URL, env_1.env.FRONTEND_CUSTOMER_URL]
-        .map((u) => u?.trim())
+    const allowlist = [
+        env_1.env.FRONTEND_ASTROLOGER_URL,
+        env_1.env.FRONTEND_CUSTOMER_URL,
+        env_1.env.FRONTEND_ADMIN_URL
+    ]
+        .flatMap((u) => (u ? u.split(',') : []))
+        .map((u) => u.trim())
         .filter((u) => Boolean(u));
     if (allowlist.length > 0 && env_1.env.NODE_ENV === 'production') {
         return allowlist;
@@ -126,6 +133,10 @@ async function initSocketIO(httpServer) {
             socket.userId = userId;
             socket.userRoles = userRoles;
             socket.userRole = userRoles[0];
+            if (payload.typ === 'ADMIN_ACCESS') {
+                const resolved = await (0, rbac_resolver_service_1.resolveAdminPermissions)(userId);
+                socket.adminPermissions = resolved.permissions;
+            }
             const rawDeviceId = socket.handshake.auth?.deviceId || socket.handshake.headers?.['x-device-id'];
             if (rawDeviceId && typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0) {
                 socket.deviceId = rawDeviceId.trim().slice(0, 255);

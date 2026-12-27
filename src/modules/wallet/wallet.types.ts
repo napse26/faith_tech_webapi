@@ -83,7 +83,12 @@ export interface CreateTopupOrderDto {
   amount?: number;
   planId?: string;
   currency?: string;
-  paymentGateway?: 'RAZORPAY' | 'CASHFREE' | 'PAYTM';
+  paymentGateway?: 'RAZORPAY';
+}
+
+export interface VerifyTopupInternalOptions {
+  /** Internal flag set ONLY by cryptographically verified gateway webhooks or server-to-server Razorpay API polls. Never derived from client request body. */
+  trustedServerVerification?: boolean;
 }
 
 export interface VerifyTopupDto {
@@ -102,8 +107,6 @@ export interface VerifyTopupDto {
   amount?: number;
   idempotencyKey?: string;
   idempotency_key?: string;
-  /** Internal flag set only by cryptographically verified gateway webhooks. */
-  skipSignatureCheck?: boolean;
 }
 
 export interface CreateHoldDto {

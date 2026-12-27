@@ -21,10 +21,7 @@ const ASTROLOGER_AUTH_TX_OPTIONS = {
     maxWait: 10000,
     timeout: 20000,
 };
-function generateApplicationToken() {
-    const num = crypto_1.default.randomInt(100000, 1000000);
-    return `#AP-${num}`;
-}
+const application_token_1 = require("../../common/utils/application-token");
 class AstrologerAuthService {
     smsProvider = (0, sms_factory_1.getSmsProvider)();
     getAccessTokenTtlSeconds() {
@@ -223,7 +220,7 @@ class AstrologerAuthService {
         const rawOtp = (0, crypto_2.generateOtp)(otpLength);
         const otpHash = this.formatSaltedOtpHash(rawOtp);
         const expiresAt = new Date(Date.now() + expirySeconds * 1000);
-        const { user, astro, isNewRegistration } = await database_1.prisma.$transaction(async (tx) => {
+        const { user, astro, isNewRegistration } = await (0, application_token_1.withApplicationTokenRetry)((appToken) => database_1.prisma.$transaction(async (tx) => {
             const existingUser = await astrologer_auth_repository_1.astrologerAuthRepository.findUserForRegistration(phone.candidates, tx);
             let userRecord;
             let hasAstroRole = false;
@@ -275,7 +272,6 @@ class AstrologerAuthService {
             let createdNewProfile = false;
             if (!astroRecord) {
                 createdNewProfile = true;
-                const appToken = generateApplicationToken();
                 const created = await tx.astrologers.create({
                     data: {
                         user_id: userRecord.user_id,
@@ -309,7 +305,7 @@ class AstrologerAuthService {
                 // Ensure existing draft/profile always has an application token
                 astroRecord = await tx.astrologers.update({
                     where: { astrologer_id: astroRecord.astrologer_id },
-                    data: { application_token: generateApplicationToken() },
+                    data: { application_token: appToken },
                     select: {
                         astrologer_id: true,
                         onboarding_status: true,
@@ -335,7 +331,7 @@ class AstrologerAuthService {
                 astro: astroRecord,
                 isNewRegistration: createdNewProfile,
             };
-        }, ASTROLOGER_AUTH_TX_OPTIONS);
+        }, ASTROLOGER_AUTH_TX_OPTIONS));
         try {
             await this.smsProvider.sendOtp(phone.e164, rawOtp, `Your DharmaDarshan Astrologer verification OTP is ${rawOtp}. Valid for ${Math.ceil(expirySeconds / 60)} minutes. Do not share this code.`);
             await audit_service_1.auditService.log({

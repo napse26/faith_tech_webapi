@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.customerController = exports.CustomerController = void 0;
 const customer_service_1 = require("./customer.service");
+const push_notification_service_1 = require("../notifications/push-notification.service");
 const api_response_1 = require("../../common/types/api-response");
 class CustomerController {
     // =========================================================================
@@ -478,6 +479,35 @@ class CustomerController {
             const limit = req.query.limit ? Math.min(100, Math.max(1, parseInt(String(req.query.limit), 10))) : 20;
             const activity = await customer_service_1.customerService.getCustomerActivity(req.user.userId, page, limit);
             res.status(200).json((0, api_response_1.createSuccessResponse)(activity, 'Customer activity retrieved successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async registerDeviceToken(req, res, next) {
+        try {
+            const token = String(req.body?.token || req.body?.fcmToken || '').trim();
+            if (!token) {
+                res.status(400).json({ success: false, message: 'FCM token is required', data: null });
+                return;
+            }
+            await push_notification_service_1.pushNotificationService.registerDeviceToken(req.user.userId, {
+                token,
+                deviceType: req.body?.deviceType ? String(req.body.deviceType).toUpperCase() : 'ANDROID',
+                appVersion: req.body?.appVersion ? String(req.body.appVersion) : undefined,
+            });
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ registered: true }, 'Device token registered', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async unregisterDeviceToken(req, res, next) {
+        try {
+            const rawToken = req.query?.token ?? req.body?.token;
+            const token = rawToken ? String(rawToken) : undefined;
+            await push_notification_service_1.pushNotificationService.unregisterDeviceToken(req.user.userId, token);
+            res.status(200).json((0, api_response_1.createSuccessResponse)({ unregistered: true }, 'Device token removed', req.traceId));
         }
         catch (error) {
             next(error);

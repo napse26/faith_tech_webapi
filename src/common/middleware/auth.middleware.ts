@@ -2,6 +2,9 @@ import { Request, Response, NextFunction } from 'express';
 import { sessionService } from '../../modules/sessions/session.service';
 import { prisma } from '../../config/database';
 import { UnauthorizedError, ForbiddenError } from '../errors/app-error';
+import { logger } from '../utils/logger';
+import { appCache } from '../utils/cache';
+import { resolveAdminPermissions } from '../../modules/admin-rbac/rbac-resolver.service';
 import { assertAccountCanAuthenticate } from '../../modules/astrologer-auth/astrologer-eligibility';
 import {
   authenticateAstrologer,
@@ -34,6 +37,8 @@ export interface AuthenticatedUser {
   roles: string[];
   status: string;
   tokenType?: 'CUSTOMER_ACCESS' | 'ADMIN_ACCESS' | 'ASTROLOGER_ACCESS';
+  groups?: Array<{ id: string; slug: string; name: string }>;
+  permissions?: string[];
 }
 
 declare global {
@@ -136,49 +141,78 @@ export async function authenticate(
     }
 
     const userId = BigInt(payload.sub);
+    const sessionCacheKey = `auth:session:${payload.sid}:${payload.sub}`;
 
-    // Parallelize session revocation check and user+roles lookup (cuts 1 full DB round-trip per auth request)
-    const [session, user] = await Promise.all([
-      prisma.user_sessions.findUnique({
-        where: { id: payload.sid },
-        select: { id: true, revoked_at: true, expires_at: true }
-      }),
-      prisma.users.findUnique({
-        where: { user_id: userId },
-        select: {
-          user_id: true,
-          mobile_no: true,
-          status: true,
-          is_active: true,
-          user_roles: {
-            orderBy: { user_role_id: 'asc' },
+    interface CachedAuthContext {
+      sessionId: string;
+      expiresAt: string;
+      revoked: boolean;
+      userId: string;
+      mobileNo: string;
+      status: string | null;
+      isActive: boolean | null;
+      roles: string[];
+    }
+
+    let cacheMiss = false;
+    const authCtx = await appCache.getOrSet<CachedAuthContext | null>(
+      sessionCacheKey,
+      30,
+      async () => {
+        cacheMiss = true;
+        const [session, user] = await Promise.all([
+          prisma.user_sessions.findUnique({
+            where: { id: payload.sid },
+            select: { id: true, revoked_at: true, expires_at: true }
+          }),
+          prisma.users.findUnique({
+            where: { user_id: userId },
             select: {
-              roles: {
-                select: { role_name: true }
+              user_id: true,
+              mobile_no: true,
+              status: true,
+              is_active: true,
+              user_roles: {
+                orderBy: { user_role_id: 'asc' },
+                select: {
+                  roles: {
+                    select: { role_name: true }
+                  }
+                }
               }
             }
-          }
-        }
-      })
-    ]);
+          })
+        ]);
 
-    if (!session || session.revoked_at !== null || session.expires_at < new Date()) {
+        if (!session || !user) return null;
+
+        return {
+          sessionId: session.id,
+          expiresAt: session.expires_at.toISOString(),
+          revoked: session.revoked_at !== null,
+          userId: user.user_id.toString(),
+          mobileNo: user.mobile_no,
+          status: user.status,
+          isActive: user.is_active,
+          roles: user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[]
+        };
+      }
+    );
+
+    if (!authCtx || authCtx.revoked || new Date(authCtx.expiresAt) < new Date()) {
       next(new UnauthorizedError('Session has been revoked or expired', 'SESSION_REVOKED'));
       return;
     }
 
-    // Touch session activity asynchronously
-    prisma.user_sessions.update({
-      where: { id: session.id },
-      data: { last_active_at: new Date() }
-    }).catch(() => {});
-
-    if (!user) {
-      next(new UnauthorizedError('User account not found', 'USER_NOT_FOUND'));
-      return;
+    // Touch session activity only on cache miss (once per 30s) to avoid remote DB write per request
+    if (cacheMiss) {
+      prisma.user_sessions.update({
+        where: { id: authCtx.sessionId },
+        data: { last_active_at: new Date() }
+      }).catch(() => {});
     }
 
-    const accountStatus = user.status || (user.is_active ? 'ACTIVE' : 'INACTIVE');
+    const accountStatus = authCtx.status || (authCtx.isActive ? 'ACTIVE' : 'INACTIVE');
 
     if (accountStatus === 'BLOCKED') {
       next(new ForbiddenError('Account has been blocked', 'ACCOUNT_BLOCKED'));
@@ -190,7 +224,7 @@ export async function authenticate(
       return;
     }
 
-    const userRoles = user.user_roles.map(ur => ur.roles?.role_name).filter(Boolean) as string[];
+    const userRoles = authCtx.roles;
 
     if (userRoles.length === 0) {
       next(new ForbiddenError('User account has no assigned role. Please contact support.', 'ROLE_NOT_ASSIGNED'));
@@ -198,10 +232,10 @@ export async function authenticate(
     }
 
     req.user = {
-      id: user.user_id.toString(),
-      userId: user.user_id,
+      id: authCtx.userId,
+      userId: BigInt(authCtx.userId),
       sessionId: payload.sid,
-      mobileNumber: user.mobile_no,
+      mobileNumber: authCtx.mobileNo,
       role: userRoles[0],
       roles: userRoles,
       status: accountStatus,
@@ -233,7 +267,7 @@ export async function authenticateCustomer(
   const token = authHeader.substring(7).trim();
   try {
     const payload = sessionService.verifyAccessToken(token);
-    if (payload.typ && payload.typ !== 'CUSTOMER_ACCESS') {
+    if (payload.typ !== 'CUSTOMER_ACCESS') {
       next(
         new UnauthorizedError(
           'Customer access token required. Please authenticate via Customer Login API (/api/v1/auth).',
@@ -293,7 +327,7 @@ export async function authenticateAdmin(
       return;
     }
 
-    await authenticate(req, res, (err?: any) => {
+    await authenticate(req, res, async (err?: any) => {
       if (err) {
         next(err);
         return;
@@ -308,7 +342,33 @@ export async function authenticateAdmin(
         );
         return;
       }
-      next();
+
+      try {
+        const resolved = await resolveAdminPermissions(req.user.userId);
+        if (resolved.groups.length === 0) {
+          logger.warn(
+            {
+              event: 'rbac.no_group_assigned',
+              userId: req.user.userId.toString(),
+              method: req.method,
+              path: req.originalUrl,
+            },
+            'rbac.no_group_assigned'
+          );
+          next(
+            new ForbiddenError(
+              'Admin account is not assigned to any active permission group.',
+              'NO_ADMIN_GROUP_ASSIGNED'
+            )
+          );
+          return;
+        }
+        req.user.groups = resolved.groups;
+        req.user.permissions = resolved.permissions;
+        next();
+      } catch (resolveErr) {
+        next(resolveErr);
+      }
     });
   } catch (error) {
     next(error);
@@ -331,6 +391,82 @@ export function requireRole(...allowedRoles: string[]) {
 
     if (!hasRole) {
       next(new ForbiddenError(`Access denied. Required roles: ${allowedRoles.join(', ')}`, 'FORBIDDEN'));
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Group-derived permission enforcement (zero hardcoded role names).
+ * Requires ALL listed permission keys to be present in req.user.permissions.
+ */
+export function requirePermission(...requiredKeys: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
+      return;
+    }
+
+    const granted = new Set(req.user.permissions || []);
+    const missing = requiredKeys.filter((k) => !granted.has(k));
+
+    if (missing.length > 0) {
+      logger.warn(
+        {
+          event: 'rbac.permission_denied',
+          userId: req.user.userId.toString(),
+          requiredPermissions: requiredKeys,
+          missingPermissions: missing,
+          method: req.method,
+          path: req.originalUrl,
+        },
+        'rbac.permission_denied'
+      );
+      next(
+        new ForbiddenError(
+          `Access denied. Missing required permission: ${missing.join(', ')}`,
+          'INSUFFICIENT_PERMISSION'
+        )
+      );
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Requires AT LEAST ONE of the listed permission keys to be present in req.user.permissions.
+ */
+export function requireAnyPermission(...keys: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
+      return;
+    }
+
+    const granted = new Set(req.user.permissions || []);
+    const hasAny = keys.some((k) => granted.has(k));
+
+    if (!hasAny) {
+      logger.warn(
+        {
+          event: 'rbac.permission_denied',
+          userId: req.user.userId.toString(),
+          requiredAnyPermissions: keys,
+          method: req.method,
+          path: req.originalUrl,
+        },
+        'rbac.permission_denied'
+      );
+      next(
+        new ForbiddenError(
+          `Access denied. Requires one of: ${keys.join(', ')}`,
+          'INSUFFICIENT_PERMISSION'
+        )
+      );
       return;
     }
 

@@ -2,8 +2,6 @@ import { Request, Response, NextFunction } from 'express';
 import { ForbiddenError, UnauthorizedError } from '../../../common/errors/app-error';
 import { prisma } from '../../../config/database';
 
-const CHECKER_ALLOWED_ROLES = ['ADMIN', 'SUPER_ADMIN', 'PRICING_ADMIN', 'FINANCE_ADMIN'];
-
 /**
  * Maker middleware: verifies authenticated user owns an active, approved astrologer profile.
  * Attaches resolved astrologer context to req so identity is NEVER taken from request body.
@@ -51,7 +49,7 @@ export async function requirePricingMaker(
 }
 
 /**
- * Checker middleware: verifies authenticated user holds an authorized Admin checker role.
+ * Checker middleware: verifies authenticated user holds the `pricing.approve` permission.
  * Maker-vs-Checker distinct user enforcement (`checkerUserId !== makerUserId`) is additionally
  * enforced transactionally inside the database approval/rejection logic AND via DB CHECK constraint.
  */
@@ -65,13 +63,13 @@ export function requirePricingChecker(
     return;
   }
 
-  const userRoles = (req.user.roles || [req.user.role]).map((r) => r.toUpperCase());
-  const isAuthorizedChecker = CHECKER_ALLOWED_ROLES.some((role) => userRoles.includes(role));
+  const permissions = req.user.permissions || [];
+  const isAuthorizedChecker = permissions.includes('pricing.approve');
 
   if (!isAuthorizedChecker) {
     next(
       new ForbiddenError(
-        'Pricing approval permission required. Only authorized admin checkers may review pricing requests.',
+        'Pricing approval permission (pricing.approve) required. Only authorized admin checkers may review pricing requests.',
         'PRICING_CHECKER_FORBIDDEN'
       )
     );

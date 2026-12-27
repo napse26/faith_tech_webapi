@@ -42,5 +42,8 @@ partnerRouter.get('/chat/sessions/:sessionId/kundli', partner_controller_1.partn
 partnerRouter.post('/rtc/token', (0, validate_1.validate)({ body: partner_schemas_1.rtcTokenRequestSchema }), partner_controller_1.partnerController.issueRtcToken);
 partnerRouter.post('/calls/:sessionId/accept', (0, validate_1.validate)({ body: partner_schemas_1.callActionSchema }), partner_controller_1.partnerController.acceptCallSession);
 partnerRouter.post('/calls/:sessionId/end', (0, validate_1.validate)({ body: partner_schemas_1.callActionSchema }), partner_controller_1.partnerController.endCallSession);
+// Push Notification Device Token Registration
+partnerRouter.post('/devices/token', partner_controller_1.partnerController.registerDeviceToken);
+partnerRouter.delete('/devices/token', partner_controller_1.partnerController.unregisterDeviceToken);
 exports.mastersRoutes = mastersRouter;
 exports.partnerRoutes = partnerRouter;

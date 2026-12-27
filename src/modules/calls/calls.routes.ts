@@ -8,13 +8,13 @@ import {
   requireSelectedAstrologer,
 } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate';
-import { BadRequestError, NotFoundError } from '../../common/errors/app-error';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { createSuccessResponse } from '../../common/types/api-response';
 import { prisma } from '../../config/database';
 import { getSocketIO } from '../../realtime/socket';
 import { generateAgoraRtcToken } from '../partner/agora-token.util';
 
-interface LiveCallSession {
+export interface LiveCallSession {
   sessionId: string;
   channelName: string;
   mode: 'AUDIO' | 'VIDEO';
@@ -27,7 +27,96 @@ interface LiveCallSession {
   expiryTimer?: ReturnType<typeof setTimeout>;
 }
 
-const activeCalls = new Map<string, LiveCallSession>();
+export const activeCalls = new Map<string, LiveCallSession>();
+
+/**
+ * Extracts canonical sessionId from either explicit sessionId or `consultation_<sessionId>` channelName.
+ */
+export function resolveCallSessionId(input: { sessionId?: string; channelName?: string }): string | null {
+  const rawSessionId = input.sessionId?.trim();
+  if (rawSessionId) return rawSessionId;
+  const rawChannel = input.channelName?.trim();
+  if (rawChannel && rawChannel.startsWith('consultation_') && rawChannel.length > 'consultation_'.length) {
+    return rawChannel.slice('consultation_'.length);
+  }
+  return null;
+}
+
+/**
+ * Verifies that the authenticated user is an authorized participant for the given sessionId
+ * (either in-memory activeCalls or persisted consultation_billing_sessions) and returns the
+ * server-authoritative Agora channelName (`consultation_<sessionId>`).
+ */
+export async function authorizeRtcChannelParticipant(params: {
+  userId: bigint;
+  sessionId?: string;
+  channelName?: string;
+}): Promise<{ sessionId: string; channelName: string; role: 'CUSTOMER' | 'ASTROLOGER' }> {
+  const sessionId = resolveCallSessionId({
+    sessionId: params.sessionId,
+    channelName: params.channelName,
+  });
+
+  if (!sessionId) {
+    throw new BadRequestError(
+      'A valid call sessionId (or consultation_<sessionId> channelName) is required to issue an RTC token',
+      'MISSING_CALL_SESSION_ID'
+    );
+  }
+
+  const live = activeCalls.get(sessionId);
+  if (live) {
+    if (live.status === 'REJECTED' || live.status === 'EXPIRED' || live.status === 'ENDED') {
+      throw new ConflictError(`Call session is already ${live.status}`, 'CALL_SESSION_CLOSED');
+    }
+    if (live.customerUserId === params.userId.toString()) {
+      return { sessionId: live.sessionId, channelName: live.channelName, role: 'CUSTOMER' };
+    }
+    const astro = await prisma.astrologers.findUnique({
+      where: { user_id: params.userId },
+      select: { astrologer_id: true },
+    });
+    if (astro && astro.astrologer_id.toString() === live.astrologerId) {
+      return { sessionId: live.sessionId, channelName: live.channelName, role: 'ASTROLOGER' };
+    }
+    throw new ForbiddenError(
+      'You are not a participant in this call session',
+      'CALL_ACCESS_DENIED'
+    );
+  }
+
+  const billingSession = await prisma.consultation_billing_sessions.findUnique({
+    where: { session_id: sessionId },
+    include: { astrologers: { select: { user_id: true } } },
+  });
+
+  if (!billingSession) {
+    throw new NotFoundError('Call session not found', 'CALL_SESSION_NOT_FOUND');
+  }
+  if (billingSession.status === 'COMPLETED' || billingSession.status === 'CANCELLED') {
+    throw new ConflictError(`Call session is already ${billingSession.status}`, 'CALL_SESSION_CLOSED');
+  }
+
+  if (billingSession.customer_user_id === params.userId) {
+    return {
+      sessionId,
+      channelName: `consultation_${sessionId}`,
+      role: 'CUSTOMER',
+    };
+  }
+  if (billingSession.astrologers?.user_id === params.userId) {
+    return {
+      sessionId,
+      channelName: `consultation_${sessionId}`,
+      role: 'ASTROLOGER',
+    };
+  }
+
+  throw new ForbiddenError(
+    'You are not a participant in this call session',
+    'CALL_ACCESS_DENIED'
+  );
+}
 
 const createCallRequestSchema = z.object({
   astrologerId: z.union([z.number().int().positive(), z.string().min(1)]),
@@ -38,16 +127,23 @@ const callReasonSchema = z.object({
   reason: z.string().max(300).optional(),
 });
 
-const sharedRtcTokenSchema = z.object({
-  channelName: z.string().min(2).max(64),
-  uid: z.number().int().min(0).optional(),
-  role: z.enum(['publisher', 'subscriber']).default('publisher').optional(),
-});
+const sharedRtcTokenSchema = z
+  .object({
+    sessionId: z.string().min(2).max(100).optional(),
+    channelName: z.string().min(2).max(100).optional(),
+    uid: z.number().int().min(0).optional(),
+    role: z.enum(['publisher', 'subscriber']).default('publisher').optional(),
+  })
+  .refine((d) => Boolean(d.sessionId || d.channelName), {
+    message: 'sessionId is required',
+    path: ['sessionId'],
+  });
 
 const router = Router();
 
 /**
  * Shared Agora RTC Token endpoint usable by BOTH dharma-darshan-rn & astro-partner-rn.
+ * Closed G-09: derives channelName server-side from verified participant session.
  */
 router.post(
   '/rtc-token',
@@ -55,10 +151,16 @@ router.post(
   validate({ body: sharedRtcTokenSchema }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const authorized = await authorizeRtcChannelParticipant({
+        userId: req.user!.userId,
+        sessionId: req.body.sessionId,
+        channelName: req.body.channelName,
+      });
+
       const uid =
         req.body.uid ?? Number(req.user!.userId % BigInt(2147483647));
       const data = generateAgoraRtcToken({
-        channelName: req.body.channelName,
+        channelName: authorized.channelName,
         uid,
         role: req.body.role ?? 'publisher',
       });
@@ -226,15 +328,26 @@ router.post(
       }
 
       const session = activeCalls.get(sessionId);
-      if (session?.expiryTimer) {
+      if (!session) {
+        throw new NotFoundError('Call session not found or already expired', 'CALL_SESSION_NOT_FOUND');
+      }
+      if (session.astrologerId !== astrologer.astrologer_id.toString()) {
+        throw new ForbiddenError(
+          'You are not the target astrologer for this call session',
+          'CALL_ACCESS_DENIED'
+        );
+      }
+      if (session.status !== 'RINGING') {
+        throw new ConflictError(`Cannot accept call in ${session.status} state`, 'INVALID_CALL_STATE');
+      }
+
+      if (session.expiryTimer) {
         clearTimeout(session.expiryTimer);
       }
 
-      const channelName = session?.channelName || `consultation_${sessionId}`;
-      const mode = session?.mode || 'AUDIO';
-      if (session) {
-        session.status = 'ACTIVE';
-      }
+      const channelName = session.channelName;
+      const mode = session.mode;
+      session.status = 'ACTIVE';
 
       await prisma.astrologers.update({
         where: { astrologer_id: astrologer.astrologer_id },
@@ -291,19 +404,34 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sessionId = String(req.params.sessionId);
-      const session = activeCalls.get(sessionId);
-      if (session) {
-        if (session.expiryTimer) clearTimeout(session.expiryTimer);
-        session.status = 'REJECTED';
-        getSocketIO()
-          ?.to(`user:${session.customerUserId}`)
-          .emit('call:rejected', {
-            sessionId,
-            mode: session.mode,
-            reason: req.body.reason ?? 'ASTROLOGER_DECLINED',
-          });
-        activeCalls.delete(sessionId);
+      const astrologer = await prisma.astrologers.findUnique({
+        where: { user_id: req.user!.userId },
+      });
+      if (!astrologer) {
+        throw new NotFoundError('Astrologer profile not found');
       }
+
+      const session = activeCalls.get(sessionId);
+      if (!session) {
+        throw new NotFoundError('Call session not found or already expired', 'CALL_SESSION_NOT_FOUND');
+      }
+      if (session.astrologerId !== astrologer.astrologer_id.toString()) {
+        throw new ForbiddenError(
+          'You are not the target astrologer for this call session',
+          'CALL_ACCESS_DENIED'
+        );
+      }
+
+      if (session.expiryTimer) clearTimeout(session.expiryTimer);
+      session.status = 'REJECTED';
+      getSocketIO()
+        ?.to(`user:${session.customerUserId}`)
+        .emit('call:rejected', {
+          sessionId,
+          mode: session.mode,
+          reason: req.body.reason ?? 'ASTROLOGER_DECLINED',
+        });
+      activeCalls.delete(sessionId);
 
       res
         .status(200)
@@ -333,7 +461,39 @@ router.post(
       const reason = req.body.reason ?? 'ENDED';
       const session = activeCalls.get(sessionId);
 
-      if (session) {
+      if (!session) {
+        const billingSession = await prisma.consultation_billing_sessions.findUnique({
+          where: { session_id: sessionId },
+          include: { astrologers: { select: { user_id: true } } },
+        });
+        if (!billingSession) {
+          throw new NotFoundError('Call session not found', 'CALL_SESSION_NOT_FOUND');
+        }
+        const isParticipant =
+          billingSession.customer_user_id === req.user!.userId ||
+          billingSession.astrologers?.user_id === req.user!.userId;
+        if (!isParticipant) {
+          throw new ForbiddenError(
+            'You are not a participant in this call session',
+            'CALL_ACCESS_DENIED'
+          );
+        }
+      } else {
+        let isParticipant = session.customerUserId === req.user!.userId.toString();
+        if (!isParticipant) {
+          const astro = await prisma.astrologers.findUnique({
+            where: { user_id: req.user!.userId },
+            select: { astrologer_id: true },
+          });
+          isParticipant = Boolean(astro && astro.astrologer_id.toString() === session.astrologerId);
+        }
+        if (!isParticipant) {
+          throw new ForbiddenError(
+            'You are not a participant in this call session',
+            'CALL_ACCESS_DENIED'
+          );
+        }
+
         if (session.expiryTimer) clearTimeout(session.expiryTimer);
         session.status = 'ENDED';
         const io = getSocketIO();

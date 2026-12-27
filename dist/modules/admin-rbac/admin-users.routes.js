@@ -1,0 +1,18 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.adminUsersRoutes = void 0;
+const express_1 = require("express");
+const auth_middleware_1 = require("../../common/middleware/auth.middleware");
+const admin_audit_middleware_1 = require("../../common/middleware/admin-audit.middleware");
+const validate_1 = require("../../common/middleware/validate");
+const admin_users_controller_1 = require("./admin-users.controller");
+const admin_rbac_schemas_1 = require("./admin-rbac.schemas");
+const router = (0, express_1.Router)();
+router.use(auth_middleware_1.authenticateAdmin, (0, admin_audit_middleware_1.auditAdminWrites)('rbac'));
+router.get('/users', (0, auth_middleware_1.requirePermission)('rbac.users.read'), (0, validate_1.validate)({ query: admin_rbac_schemas_1.listAdminUsersQuerySchema }), admin_users_controller_1.adminUsersController.listUsers);
+router.get('/users/:userId', (0, auth_middleware_1.requirePermission)('rbac.users.read'), (0, validate_1.validate)({ params: admin_rbac_schemas_1.staffUserIdParamSchema }), admin_users_controller_1.adminUsersController.getUser);
+router.post('/users', (0, auth_middleware_1.requirePermission)('rbac.users.create'), (0, validate_1.validate)({ body: admin_rbac_schemas_1.createAdminUserSchema }), admin_users_controller_1.adminUsersController.createUser);
+router.patch('/users/:userId', (0, auth_middleware_1.requirePermission)('rbac.users.update'), (0, validate_1.validate)({ params: admin_rbac_schemas_1.staffUserIdParamSchema, body: admin_rbac_schemas_1.updateAdminUserSchema }), admin_users_controller_1.adminUsersController.updateUser);
+router.put('/users/:userId/groups', (0, auth_middleware_1.requirePermission)('rbac.users.assign_groups'), (0, validate_1.validate)({ params: admin_rbac_schemas_1.staffUserIdParamSchema, body: admin_rbac_schemas_1.assignUserGroupsSchema }), admin_users_controller_1.adminUsersController.assignGroups);
+router.post('/users/:userId/reset-password', (0, auth_middleware_1.requirePermission)('rbac.users.reset_password'), (0, validate_1.validate)({ params: admin_rbac_schemas_1.staffUserIdParamSchema, body: admin_rbac_schemas_1.resetAdminPasswordSchema }), admin_users_controller_1.adminUsersController.resetPassword);
+exports.adminUsersRoutes = router;

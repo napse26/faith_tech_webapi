@@ -28,6 +28,7 @@ const envSchema = z.object({
     .default('30000'),
   FRONTEND_ASTROLOGER_URL: z.string().optional().default(''),
   FRONTEND_CUSTOMER_URL: z.string().optional().default(''),
+  FRONTEND_ADMIN_URL: z.string().optional().default(''),
 
   JWT_ISSUER: z.string().default('dharmadarshan-api'),
   JWT_AUDIENCE: z.string().default('dharmadarshan-mobile'),
@@ -114,6 +115,11 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v ? Number(v) : 3600))
     .default('3600'),
+
+  FIREBASE_SERVICE_ACCOUNT_PATH: z.string().optional().default(''),
+  FIREBASE_PROJECT_ID: z.string().optional().default(''),
+  FIREBASE_CLIENT_EMAIL: z.string().optional().default(''),
+  FIREBASE_PRIVATE_KEY: z.string().optional().default(''),
 
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });

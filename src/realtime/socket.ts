@@ -12,6 +12,7 @@ import {
   PresenceAwareSocket
 } from '../modules/astrologer-presence/sockets/presence.gateway';
 import { chatService } from '../modules/chat/chat.service';
+import { resolveAdminPermissions } from '../modules/admin-rbac/rbac-resolver.service';
 
 let io: SocketIOServer | null = null;
 let redisPubClient: Redis | null = null;
@@ -28,9 +29,14 @@ export interface AuthenticatedSocket extends PresenceAwareSocket {
   isPublicObserver?: boolean;
 }
 
-function getCorsOrigins(): string | string[] {
-  const allowlist = [env.FRONTEND_ASTROLOGER_URL, env.FRONTEND_CUSTOMER_URL]
-    .map((u) => u?.trim())
+export function getCorsOrigins(): string | string[] {
+  const allowlist = [
+    env.FRONTEND_ASTROLOGER_URL,
+    env.FRONTEND_CUSTOMER_URL,
+    env.FRONTEND_ADMIN_URL
+  ]
+    .flatMap((u) => (u ? u.split(',') : []))
+    .map((u) => u.trim())
     .filter((u): u is string => Boolean(u));
 
   if (allowlist.length > 0 && env.NODE_ENV === 'production') {
@@ -157,6 +163,11 @@ export async function initSocketIO(httpServer: HttpServer): Promise<SocketIOServ
       socket.userId = userId;
       socket.userRoles = userRoles;
       socket.userRole = userRoles[0];
+
+      if (payload.typ === 'ADMIN_ACCESS') {
+        const resolved = await resolveAdminPermissions(userId);
+        socket.adminPermissions = resolved.permissions;
+      }
 
       const rawDeviceId = socket.handshake.auth?.deviceId || socket.handshake.headers?.['x-device-id'];
       if (rawDeviceId && typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0) {

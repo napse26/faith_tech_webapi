@@ -31,7 +31,12 @@ async function bootstrap() {
         const server = http_1.default.createServer(app_1.app);
         await (0, socket_1.initSocketIO)(server);
         // 4. Start background asynchronous workers (chat, billing, outbox, presence expiration & reconciliation)
-        (0, workers_1.startAllWorkers)();
+        if (process.env.DISABLE_BACKGROUND_WORKERS === 'true') {
+            logger_1.logger.info('Background workers disabled via DISABLE_BACKGROUND_WORKERS=true');
+        }
+        else {
+            (0, workers_1.startAllWorkers)();
+        }
         server.listen(env_1.env.PORT, '0.0.0.0', () => {
             logger_1.logger.info(`🚀 FaithTech Astrology API server is running on http://0.0.0.0:${env_1.env.PORT} in ${env_1.env.NODE_ENV} mode`);
             logger_1.logger.info(`📚 Swagger UI documentation available at http://0.0.0.0:${env_1.env.PORT}/api/docs/`);

@@ -32,6 +32,7 @@ const envSchema = zod_1.z.object({
         .default('30000'),
     FRONTEND_ASTROLOGER_URL: zod_1.z.string().optional().default(''),
     FRONTEND_CUSTOMER_URL: zod_1.z.string().optional().default(''),
+    FRONTEND_ADMIN_URL: zod_1.z.string().optional().default(''),
     JWT_ISSUER: zod_1.z.string().default('dharmadarshan-api'),
     JWT_AUDIENCE: zod_1.z.string().default('dharmadarshan-mobile'),
     JWT_ACCESS_SECRET: zod_1.z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
@@ -112,6 +113,10 @@ const envSchema = zod_1.z.object({
         .optional()
         .transform((v) => (v ? Number(v) : 3600))
         .default('3600'),
+    FIREBASE_SERVICE_ACCOUNT_PATH: zod_1.z.string().optional().default(''),
+    FIREBASE_PROJECT_ID: zod_1.z.string().optional().default(''),
+    FIREBASE_CLIENT_EMAIL: zod_1.z.string().optional().default(''),
+    FIREBASE_PRIVATE_KEY: zod_1.z.string().optional().default(''),
     LOG_LEVEL: zod_1.z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')
 });
 const parsedEnv = envSchema.safeParse(process.env);
