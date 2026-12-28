@@ -44,6 +44,7 @@ jest.mock('../../src/config/database', () => {
     users: { findUnique: jest.fn() },
     customer_details: { findUnique: jest.fn() },
     kundli_profiles: { findFirst: jest.fn() },
+    platform_settings: { findUnique: jest.fn(async () => null) },
     $transaction: jest.fn(),
     $queryRaw: jest.fn(async () => [{ now: new Date() }]),
   };
@@ -524,6 +525,200 @@ describe('Comprehensive QA Catalogue — Gap Closure Suite', () => {
     await expect(
       chatService.sendMessage(BigInt(55), 'sess-pre-billing', { text: 'Hello before accept finishes' })
     ).rejects.toMatchObject({ errorCode: 'CHAT_NOT_ACTIVE', statusCode: 400 });
+  });
+
+  // =========================================================================
+  // WALLET MINIMUM (5 MIN), LOW-BALANCE (<=2 MIN), PAUSE/RESUME & AUTO-END
+  // =========================================================================
+  it('WALLET-SCEN-1/2: requires minimum 5-minute balance (₹50 for ₹10/min) before starting chat', async () => {
+    (astrologerPricingService.resolveActiveRateForConsultation as jest.Mock).mockResolvedValueOnce({
+      chargedPrice: 10,
+      basePrice: 10,
+      offerPrice: null,
+      currency: 'INR',
+      pricingRequestId: null,
+    });
+    (prisma.astrologers.findFirst as jest.Mock).mockResolvedValueOnce({
+      astrologer_id: BigInt(10),
+      user_id: BigInt(20),
+      display_name: 'Acharya Piyush',
+      onboarding_status: 'APPROVED',
+      chat_consultations_enabled: true,
+      chat_rate_per_min: 10,
+      commission_percentage: 20,
+      is_online: true,
+      is_busy: false,
+    });
+    (prisma.chat_sessions.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    (walletService.getBalance as jest.Mock).mockResolvedValueOnce({ available_balance: 49 });
+
+    await expect(
+      chatService.requestChat(BigInt(55), { astrologerId: 10 })
+    ).rejects.toMatchObject({
+      errorCode: 'INSUFFICIENT_BALANCE',
+      statusCode: 400,
+    });
+  });
+
+  it('WALLET-SCEN-3a: emits lowBalanceWarning at exact 2-minute remaining threshold (₹20 at ₹10/min)', async () => {
+    const started125sAgo = new Date(Date.now() - 125_000); // minute 3 due, last billed minute 2
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-lowbal-2m',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      billing_status: 'RUNNING',
+      rate_per_minute: 10,
+      last_billed_minute: 2,
+      billable_minutes: 2,
+      gross_amount: 20,
+      billing_started_at: started125sAgo,
+    });
+    (prisma.chat_billing_entries.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    // ₹30 before minute-3 debit -> ₹20 remaining (exact 2 min left @ ₹10/min)
+    (walletService.getBalance as jest.Mock).mockResolvedValueOnce({ available_balance: 30 });
+    (walletService.debit as jest.Mock).mockResolvedValueOnce({ transactionId: '303' });
+    (prisma.chat_billing_entries.create as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_sessions.update as jest.Mock).mockResolvedValueOnce({});
+
+    const res = await chatBillingService.processIntervalBilling('sess-lowbal-2m');
+    expect(res.active).toBe(true);
+    expect(res.billedMinute).toBe(3);
+    expect(res.remainingBalance).toBe(20);
+    expect(res.lowBalanceWarning).toBe(true);
+  });
+
+  it('WALLET-SCEN-3b: pauses chat during recharge (zero billing & messages blocked) and resumes shifting billing_started_at', async () => {
+    const now = new Date('2026-12-28T12:02:00.000Z');
+    const startedAt = new Date('2026-12-28T12:00:00.000Z'); // 120s elapsed before pause
+    const resumedAt = new Date('2026-12-28T12:03:00.000Z'); // paused for 60s
+
+    // 1. pauseSession
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([{ now }]);
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-pause-1',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      billing_status: 'RUNNING',
+      billing_started_at: startedAt,
+      pricing_snapshot: { chargedPrice: 10 },
+      astrologers: { user_id: BigInt(20) },
+    });
+    (prisma.chat_sessions.update as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_session_events.create as jest.Mock).mockResolvedValueOnce({});
+
+    const pauseRes = await chatService.pauseSession(BigInt(55), 'sess-pause-1', 'WALLET_RECHARGE');
+    expect(pauseRes.billing_status).toBe('PAUSED');
+    expect(pauseRes.elapsed_seconds).toBe(120);
+    expect(emitted.some((e) => e.event === 'chat:session:paused')).toBe(true);
+
+    // 2. processIntervalBilling skips while PAUSED
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-pause-1',
+      status: 'ACTIVE',
+      billing_status: 'PAUSED',
+      billing_started_at: startedAt,
+    });
+    const skipped = await chatBillingService.processIntervalBilling('sess-pause-1');
+    expect(skipped.active).toBe(false);
+    expect(walletService.debit).not.toHaveBeenCalled();
+
+    // 3. sendMessage blocked with CHAT_PAUSED
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-pause-1',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      billing_status: 'PAUSED',
+      astrologers: { user_id: BigInt(20) },
+    });
+    await expect(
+      chatService.sendMessage(BigInt(55), 'sess-pause-1', { text: 'Message while paused' })
+    ).rejects.toMatchObject({ errorCode: 'CHAT_PAUSED', statusCode: 400 });
+
+    // 4. resumeSession shifts billing_started_at forward by 60s so elapsed stays 120s
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([{ now: resumedAt }]);
+    (prisma.chat_sessions.findUnique as jest.Mock).mockResolvedValueOnce({
+      chat_session_id: 'sess-pause-1',
+      customer_user_id: BigInt(55),
+      astrologer_id: BigInt(10),
+      status: 'ACTIVE',
+      billing_status: 'PAUSED',
+      billing_started_at: startedAt,
+      pricing_snapshot: {
+        chargedPrice: 10,
+        pause_state: { paused_at: now.toISOString(), reason: 'WALLET_RECHARGE', paused_by_user_id: '55' },
+      },
+      astrologers: { user_id: BigInt(20) },
+    });
+    (prisma.chat_sessions.update as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_session_events.create as jest.Mock).mockResolvedValueOnce({});
+    (walletService.getBalance as jest.Mock).mockResolvedValueOnce({ available_balance: 150 });
+
+    const resumeRes = await chatService.resumeSession(BigInt(55), 'sess-pause-1');
+    expect(resumeRes.billing_status).toBe('RUNNING');
+    expect(resumeRes.is_paused).toBe(false);
+    expect(new Date(resumeRes.billing_started_at as Date).toISOString()).toBe(
+      new Date(startedAt.getTime() + 60_000).toISOString()
+    );
+    expect(resumeRes.elapsed_seconds).toBe(120);
+    expect(resumeRes.remaining_balance).toBe(150);
+    expect(emitted.some((e) => e.event === 'chat:session:resumed')).toBe(true);
+  });
+
+  it('WALLET-SCEN-4: ₹55 wallet at ₹10/min auto-ends after 5 minutes (₹50 billed, ₹5 left, INSUFFICIENT_FUNDS)', async () => {
+    // At 5m01s (301s elapsed), minute 6 becomes due while 5 minutes (₹50) have already been billed and ₹5 remains
+    const started301sAgo = new Date(Date.now() - 301_000);
+    (prisma.chat_sessions.findUnique as jest.Mock)
+      .mockResolvedValueOnce({
+        chat_session_id: 'sess-55rs-10rpm',
+        customer_user_id: BigInt(55),
+        astrologer_id: BigInt(10),
+        status: 'ACTIVE',
+        billing_status: 'RUNNING',
+        rate_per_minute: 10,
+        last_billed_minute: 5,
+        billable_minutes: 5,
+        gross_amount: 50,
+        commission_percentage: 20,
+        billing_started_at: started301sAgo,
+      })
+      // settleSession reads session inside tx
+      .mockResolvedValueOnce({
+        chat_session_id: 'sess-55rs-10rpm',
+        customer_user_id: BigInt(55),
+        astrologer_id: BigInt(10),
+        status: 'ACTIVE',
+        billing_status: 'RUNNING',
+        rate_per_minute: 10,
+        last_billed_minute: 5,
+        billable_minutes: 5,
+        gross_amount: 50,
+        commission_percentage: 20,
+        billing_started_at: started301sAgo,
+      })
+      .mockResolvedValueOnce({
+        chat_session_id: 'sess-55rs-10rpm',
+        status: 'COMPLETED',
+        billable_minutes: 5,
+        gross_amount: 50,
+        astrologer_earning: 40,
+        ended_at: new Date(),
+      });
+    (prisma.chat_billing_entries.findUnique as jest.Mock).mockResolvedValue(null);
+    (walletService.getBalance as jest.Mock).mockResolvedValue({ available_balance: 5 });
+    (prisma.chat_sessions.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    (prisma.astrologers.update as jest.Mock).mockResolvedValueOnce({});
+    (prisma.chat_session_events.create as jest.Mock).mockResolvedValueOnce({});
+
+    const res = await chatBillingService.processIntervalBilling('sess-55rs-10rpm');
+    expect(res.active).toBe(false);
+    expect(res.ended).toBe(true);
+    expect(res.reason).toBe('INSUFFICIENT_FUNDS');
+    expect(res.billableMinutes).toBe(5);
+    expect(res.grossAmount).toBe(50);
+    expect(walletService.debit).not.toHaveBeenCalled(); // ₹5 left is never debited for minute 6
   });
 
   it('SEC-007: logger redacts authorization headers, tokens, passwords, OTPs, and secrets', () => {

@@ -79,7 +79,10 @@ class ChatBillingService {
         const session = await database_1.prisma.chat_sessions.findUnique({
             where: { chat_session_id: sessionId }
         });
-        if (!session || session.status !== 'ACTIVE' || !session.billing_started_at) {
+        if (!session ||
+            session.status !== 'ACTIVE' ||
+            !session.billing_started_at ||
+            session.billing_status === 'PAUSED') {
             return { active: false };
         }
         const now = await (0, db_clock_1.getDbNow)();
@@ -164,7 +167,8 @@ class ChatBillingService {
                     }
                 });
                 remainingAfter = Math.max(0, Math.round((walletBalance.available_balance - rate) * 100) / 100);
-                lowBalanceWarning = remainingAfter < rate * 2;
+                // Trigger low-balance warning popup as soon as <= 2 minutes of chat balance remain
+                lowBalanceWarning = rate > 0 && remainingAfter <= rate * 2;
             }
             catch (err) {
                 // Concurrent worker duplicate key on idempotency_key -> already billed cleanly, NEVER kill active chat!
@@ -212,6 +216,17 @@ class ChatBillingService {
             return session;
         }
         const now = await (0, db_clock_1.getDbNow)();
+        // If session ended while paused for wallet recharge, freeze effective end time at paused_at
+        // so paused recharge duration is never billed to the customer.
+        const snapshotObj = session.pricing_snapshot && typeof session.pricing_snapshot === 'object'
+            ? session.pricing_snapshot
+            : null;
+        const pausedAtRaw = session.billing_status === 'PAUSED' && snapshotObj?.pause_state?.paused_at
+            ? new Date(snapshotObj.pause_state.paused_at)
+            : null;
+        const effectiveEndTime = pausedAtRaw && !Number.isNaN(pausedAtRaw.getTime()) && pausedAtRaw.getTime() < now.getTime()
+            ? pausedAtRaw
+            : now;
         const rateDec = new client_1.Prisma.Decimal(session.rate_per_minute);
         const ratePaise = Math.round(Number(session.rate_per_minute) * 100);
         const rate = ratePaise / 100;
@@ -220,7 +235,7 @@ class ChatBillingService {
         if (session.billing_started_at &&
             endReason !== 'INSUFFICIENT_FUNDS' &&
             endReason !== 'BILLING_FAILURE') {
-            const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000));
+            const elapsedSeconds = Math.max(0, Math.floor((effectiveEndTime.getTime() - session.billing_started_at.getTime()) / 1000));
             const targetBillableMinutes = Math.max(1, Math.ceil(Math.max(1, elapsedSeconds) / 60));
             if (targetBillableMinutes > currentBilledMinute) {
                 const MAX_FINAL_CATCHUP = 10;

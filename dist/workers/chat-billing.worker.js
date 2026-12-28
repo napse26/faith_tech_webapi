@@ -95,20 +95,92 @@ async function processActiveChatBilling() {
                         .to(`astrologer:${session.astrologer_id}`)
                         .emit('chat:session:timer', timerPayload);
                     if (result.lowBalanceWarning) {
-                        io.to(`user:${session.customer_user_id}`).emit('chat:billing:low_balance', {
+                        const rem = remBal ?? 0;
+                        const remainingMinutes = rate > 0 ? Math.max(0, Math.floor(rem / rate)) : 0;
+                        const lowBalPayload = {
                             chat_session_id: session.chat_session_id,
                             sessionId: session.chat_session_id,
-                            remaining_balance: remBal ?? 0,
-                            remainingBalance: remBal ?? 0,
+                            remaining_balance: rem,
+                            remainingBalance: rem,
+                            remaining_minutes: remainingMinutes,
+                            remainingMinutes,
                             rate_per_minute: rate,
                             ratePerMinute: rate,
-                            message: 'Low wallet balance. Please recharge to continue your chat session.'
-                        });
+                            message: remainingMinutes <= 0
+                                ? `Your wallet balance (₹${rem.toFixed(0)}) is below 1 minute. Recharge now to avoid disconnection.`
+                                : `Low wallet balance: only ~${remainingMinutes} min (₹${rem.toFixed(0)}) left. Recharge now to continue uninterrupted.`
+                        };
+                        io.to(`user:${session.customer_user_id}`)
+                            .to(`chat:${session.chat_session_id}`)
+                            .emit('chat:billing:low_balance', lowBalPayload);
                     }
                 }
             }
             catch (itemErr) {
                 logger_1.logger.error({ err: itemErr, sessionId: session.chat_session_id }, 'Error processing session billing tick');
+            }
+        }
+        // Safety guard: auto-resume any PAUSED recharge session stuck for > 5 minutes so astrologers never hang
+        const pausedSessions = await database_1.prisma.chat_sessions.findMany({
+            where: {
+                status: 'ACTIVE',
+                billing_status: 'PAUSED'
+            },
+            select: {
+                chat_session_id: true,
+                customer_user_id: true,
+                astrologer_id: true,
+                billing_started_at: true,
+                pricing_snapshot: true
+            },
+            take: 25
+        });
+        const MAX_PAUSE_MS = 5 * 60 * 1000;
+        const nowMs = Date.now();
+        for (const ps of pausedSessions) {
+            const snap = ps.pricing_snapshot && typeof ps.pricing_snapshot === 'object'
+                ? ps.pricing_snapshot
+                : null;
+            const pausedAtStr = snap?.pause_state?.paused_at;
+            const pausedAtMs = pausedAtStr ? new Date(pausedAtStr).getTime() : NaN;
+            if (!Number.isNaN(pausedAtMs) && nowMs - pausedAtMs >= MAX_PAUSE_MS) {
+                const pauseDeltaMs = Math.max(0, nowMs - pausedAtMs);
+                const shiftedStart = ps.billing_started_at
+                    ? new Date(ps.billing_started_at.getTime() + pauseDeltaMs)
+                    : null;
+                const nextSnap = {
+                    ...(snap || {}),
+                    pause_state: null,
+                    total_paused_ms: Number(snap?.total_paused_ms || 0) + pauseDeltaMs
+                };
+                await database_1.prisma.chat_sessions
+                    .updateMany({
+                    where: { chat_session_id: ps.chat_session_id, status: 'ACTIVE', billing_status: 'PAUSED' },
+                    data: {
+                        billing_status: 'RUNNING',
+                        ...(shiftedStart ? { billing_started_at: shiftedStart } : {}),
+                        pricing_snapshot: nextSnap,
+                        updated_at: new Date()
+                    }
+                })
+                    .catch(() => { });
+                if (io) {
+                    const resumedElapsed = shiftedStart
+                        ? Math.max(0, Math.floor((nowMs - shiftedStart.getTime()) / 1000))
+                        : 0;
+                    io.to(`chat:${ps.chat_session_id}`)
+                        .to(`user:${ps.customer_user_id}`)
+                        .to(`astrologer:${ps.astrologer_id}`)
+                        .emit('chat:session:resumed', {
+                        chat_session_id: ps.chat_session_id,
+                        sessionId: ps.chat_session_id,
+                        billing_status: 'RUNNING',
+                        billing_started_at: shiftedStart?.toISOString() ?? null,
+                        elapsed_seconds: resumedElapsed,
+                        elapsedSeconds: resumedElapsed,
+                        reason: 'PAUSE_TIMEOUT_AUTO_RESUMED'
+                    });
+                }
             }
         }
     }
@@ -119,7 +191,7 @@ async function processActiveChatBilling() {
         isProcessing = false;
     }
 }
-function startChatBillingWorker(intervalMs = 5000) {
+function startChatBillingWorker(intervalMs = 3000) {
     if (timer)
         return;
     logger_1.logger.info(`Starting Chat Billing Worker (interval: ${intervalMs}ms)...`);

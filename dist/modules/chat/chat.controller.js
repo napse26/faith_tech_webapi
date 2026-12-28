@@ -120,6 +120,27 @@ class ChatController {
             next(error);
         }
     }
+    async pauseSession(req, res, next) {
+        try {
+            const sessionId = req.params.sessionId;
+            const reason = req.body?.reason || 'WALLET_RECHARGE';
+            const result = await chat_service_1.chatService.pauseSession(req.user.userId, sessionId, reason);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Chat session paused for wallet recharge', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    async resumeSession(req, res, next) {
+        try {
+            const sessionId = req.params.sessionId;
+            const result = await chat_service_1.chatService.resumeSession(req.user.userId, sessionId);
+            res.status(200).json((0, api_response_1.createSuccessResponse)(result, 'Chat session resumed successfully', req.traceId));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     async createAttachmentUpload(req, res, next) {
         try {
             const sessionId = req.params.sessionId;

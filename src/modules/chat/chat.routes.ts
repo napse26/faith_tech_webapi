@@ -27,6 +27,8 @@ router.post('/sessions/:sessionId/reconnect', chatController.reconnectSession);
 router.get('/sessions/:sessionId/summary', chatController.getSessionSummary);
 router.post('/sessions/:sessionId/read', chatController.markMessagesRead);
 router.post('/sessions/:sessionId/read-cursor', chatController.markMessagesRead);
+router.post('/sessions/:sessionId/pause', chatController.pauseSession);
+router.post('/sessions/:sessionId/resume', chatController.resumeSession);
 router.post('/sessions/:sessionId/end', validate({ body: endChatSessionSchema }), chatController.endSession);
 
 // 3. Messages & attachments

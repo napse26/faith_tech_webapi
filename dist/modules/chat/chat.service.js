@@ -734,6 +734,217 @@ class ChatService {
         };
     }
     /**
+     * 6b. Pause an active chat session while customer initiates wallet recharge.
+     * Freezes per-minute billing timer until resumed (or 5-min safety timeout).
+     */
+    async pauseSession(customerUserId, sessionId, reason = 'WALLET_RECHARGE') {
+        const session = await database_1.prisma.chat_sessions.findUnique({
+            where: { chat_session_id: sessionId },
+            include: { astrologers: true }
+        });
+        if (!session) {
+            throw new app_error_1.NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
+        }
+        if (session.customer_user_id !== customerUserId) {
+            throw new app_error_1.ForbiddenError('Only the customer can pause a chat for wallet recharge', 'FORBIDDEN');
+        }
+        if (session.status !== 'ACTIVE') {
+            throw new app_error_1.BadRequestError(`Cannot pause chat in ${session.status} state`, 'CHAT_NOT_ACTIVE');
+        }
+        const now = await (0, db_clock_1.getDbNow)();
+        const existingSnap = session.pricing_snapshot && typeof session.pricing_snapshot === 'object'
+            ? session.pricing_snapshot
+            : {};
+        // Idempotent if already paused
+        if (session.billing_status === 'PAUSED' && existingSnap.pause_state?.paused_at) {
+            const existingPausedAt = new Date(existingSnap.pause_state.paused_at);
+            const frozenElapsed = session.billing_started_at
+                ? Math.max(0, Math.floor((existingPausedAt.getTime() - session.billing_started_at.getTime()) / 1000))
+                : 0;
+            return {
+                chat_session_id: sessionId,
+                status: session.status,
+                billing_status: 'PAUSED',
+                is_paused: true,
+                paused_at: existingSnap.pause_state.paused_at,
+                pause_reason: existingSnap.pause_state.reason || reason,
+                elapsed_seconds: frozenElapsed
+            };
+        }
+        const frozenElapsed = session.billing_started_at
+            ? Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000))
+            : 0;
+        const nextSnap = {
+            ...existingSnap,
+            pause_state: {
+                paused_at: now.toISOString(),
+                reason,
+                paused_by_user_id: Number(customerUserId)
+            }
+        };
+        await Promise.all([
+            database_1.prisma.chat_sessions.update({
+                where: { chat_session_id: sessionId },
+                data: {
+                    billing_status: 'PAUSED',
+                    pricing_snapshot: nextSnap,
+                    updated_at: now
+                }
+            }),
+            database_1.prisma.chat_session_events.create({
+                data: {
+                    chat_session_id: sessionId,
+                    actor_user_id: customerUserId,
+                    event_type: 'SESSION_PAUSED',
+                    payload: {
+                        reason,
+                        pausedAt: now.toISOString(),
+                        elapsedSeconds: frozenElapsed
+                    }
+                }
+            })
+        ]);
+        const io = (0, socket_1.getSocketIO)();
+        if (io) {
+            const pausedPayload = {
+                chat_session_id: sessionId,
+                sessionId,
+                status: 'ACTIVE',
+                billing_status: 'PAUSED',
+                is_paused: true,
+                paused_at: now.toISOString(),
+                pause_reason: reason,
+                reason,
+                elapsed_seconds: frozenElapsed,
+                elapsedSeconds: frozenElapsed
+            };
+            io.to(`chat:${sessionId}`)
+                .to(`user:${session.customer_user_id}`)
+                .to(`astrologer:${session.astrologer_id}`)
+                .to(`user:${session.astrologers.user_id}`)
+                .emit('chat:session:paused', pausedPayload);
+        }
+        logger_1.logger.info({ sessionId, reason, frozenElapsed }, 'Paused active chat session for wallet recharge');
+        return {
+            chat_session_id: sessionId,
+            status: 'ACTIVE',
+            billing_status: 'PAUSED',
+            is_paused: true,
+            paused_at: now.toISOString(),
+            pause_reason: reason,
+            elapsed_seconds: frozenElapsed
+        };
+    }
+    /**
+     * 6c. Resume a paused chat session after wallet recharge completes (or customer returns to chat).
+     * Shifts billing_started_at forward by exact pause duration so paused time is NEVER billed.
+     */
+    async resumeSession(customerUserId, sessionId) {
+        const session = await database_1.prisma.chat_sessions.findUnique({
+            where: { chat_session_id: sessionId },
+            include: { astrologers: true }
+        });
+        if (!session) {
+            throw new app_error_1.NotFoundError('Chat session not found', 'CHAT_SESSION_NOT_FOUND');
+        }
+        if (session.customer_user_id !== customerUserId) {
+            throw new app_error_1.ForbiddenError('Only the customer can resume this chat session', 'FORBIDDEN');
+        }
+        if (session.status !== 'ACTIVE') {
+            throw new app_error_1.BadRequestError(`Cannot resume chat in ${session.status} state`, 'CHAT_NOT_ACTIVE');
+        }
+        const now = await (0, db_clock_1.getDbNow)();
+        const wallet = await wallet_service_1.walletService.getBalance(customerUserId).catch(() => null);
+        const remainingBalance = wallet?.available_balance ?? undefined;
+        // Idempotent if already running
+        if (session.billing_status !== 'PAUSED') {
+            const elapsedSeconds = session.billing_started_at
+                ? Math.max(0, Math.floor((now.getTime() - session.billing_started_at.getTime()) / 1000))
+                : 0;
+            return {
+                chat_session_id: sessionId,
+                status: session.status,
+                billing_status: session.billing_status,
+                is_paused: false,
+                billing_started_at: session.billing_started_at,
+                elapsed_seconds: elapsedSeconds,
+                remaining_balance: remainingBalance
+            };
+        }
+        const existingSnap = session.pricing_snapshot && typeof session.pricing_snapshot === 'object'
+            ? session.pricing_snapshot
+            : {};
+        const pausedAtRaw = existingSnap.pause_state?.paused_at
+            ? new Date(existingSnap.pause_state.paused_at)
+            : now;
+        const pauseDeltaMs = Number.isNaN(pausedAtRaw.getTime())
+            ? 0
+            : Math.max(0, now.getTime() - pausedAtRaw.getTime());
+        const shiftedBillingStartedAt = session.billing_started_at
+            ? new Date(session.billing_started_at.getTime() + pauseDeltaMs)
+            : now;
+        const resumedElapsed = Math.max(0, Math.floor((now.getTime() - shiftedBillingStartedAt.getTime()) / 1000));
+        const nextSnap = {
+            ...existingSnap,
+            pause_state: null,
+            total_paused_ms: Number(existingSnap.total_paused_ms || 0) + pauseDeltaMs
+        };
+        await Promise.all([
+            database_1.prisma.chat_sessions.update({
+                where: { chat_session_id: sessionId },
+                data: {
+                    billing_status: 'RUNNING',
+                    billing_started_at: shiftedBillingStartedAt,
+                    pricing_snapshot: nextSnap,
+                    updated_at: now
+                }
+            }),
+            database_1.prisma.chat_session_events.create({
+                data: {
+                    chat_session_id: sessionId,
+                    actor_user_id: customerUserId,
+                    event_type: 'SESSION_RESUMED',
+                    payload: {
+                        resumedAt: now.toISOString(),
+                        pauseDeltaMs,
+                        elapsedSeconds: resumedElapsed,
+                        remainingBalance
+                    }
+                }
+            })
+        ]);
+        const io = (0, socket_1.getSocketIO)();
+        if (io) {
+            const resumedPayload = {
+                chat_session_id: sessionId,
+                sessionId,
+                status: 'ACTIVE',
+                billing_status: 'RUNNING',
+                is_paused: false,
+                billing_started_at: shiftedBillingStartedAt.toISOString(),
+                elapsed_seconds: resumedElapsed,
+                elapsedSeconds: resumedElapsed,
+                remaining_balance: remainingBalance,
+                remainingBalance: remainingBalance
+            };
+            io.to(`chat:${sessionId}`)
+                .to(`user:${session.customer_user_id}`)
+                .to(`astrologer:${session.astrologer_id}`)
+                .to(`user:${session.astrologers.user_id}`)
+                .emit('chat:session:resumed', resumedPayload);
+        }
+        logger_1.logger.info({ sessionId, pauseDeltaMs, resumedElapsed, remainingBalance }, 'Resumed chat session after recharge');
+        return {
+            chat_session_id: sessionId,
+            status: 'ACTIVE',
+            billing_status: 'RUNNING',
+            is_paused: false,
+            billing_started_at: shiftedBillingStartedAt,
+            elapsed_seconds: resumedElapsed,
+            remaining_balance: remainingBalance
+        };
+    }
+    /**
      * 7. Get sessions list for user (Customer or Astrologer)
      */
     async getSessions(userId, role, filter) {
@@ -824,24 +1035,48 @@ class ChatService {
         if (!isCustomer && !isAstrologer) {
             throw new app_error_1.ForbiddenError('You are not authorized to view this session', 'FORBIDDEN');
         }
-        const now = await (0, db_clock_1.getDbNow)();
-        const customerProfile = await this.getCustomerBasicProfile(session.customer_user_id);
+        const [now, customerProfile, customerWallet] = await Promise.all([
+            (0, db_clock_1.getDbNow)(),
+            this.getCustomerBasicProfile(session.customer_user_id),
+            isCustomer && session.status === 'ACTIVE'
+                ? wallet_service_1.walletService.getBalance(session.customer_user_id).catch(() => null)
+                : Promise.resolve(null)
+        ]);
+        const snapObj = session.pricing_snapshot && typeof session.pricing_snapshot === 'object'
+            ? session.pricing_snapshot
+            : null;
+        const isPaused = session.status === 'ACTIVE' && session.billing_status === 'PAUSED';
+        const pausedAtStr = isPaused ? (snapObj?.pause_state?.paused_at ?? null) : null;
+        const pauseReason = isPaused ? (snapObj?.pause_state?.reason ?? 'WALLET_RECHARGE') : null;
+        const effectiveEndMs = session.ended_at
+            ? session.ended_at.getTime()
+            : pausedAtStr && !Number.isNaN(new Date(pausedAtStr).getTime())
+                ? new Date(pausedAtStr).getTime()
+                : now.getTime();
         const elapsedSeconds = session.billing_started_at
-            ? Math.max(0, Math.floor(((session.ended_at ? session.ended_at.getTime() : now.getTime()) -
-                session.billing_started_at.getTime()) /
-                1000))
+            ? Math.max(0, Math.floor((effectiveEndMs - session.billing_started_at.getTime()) / 1000))
             : 0;
         const remainingSeconds = session.status === 'PENDING' && session.expires_at
             ? Math.max(0, Math.ceil((session.expires_at.getTime() - now.getTime()) / 1000))
             : 0;
+        const rateNum = Number(session.rate_per_minute);
+        const remainingBalance = customerWallet ? customerWallet.available_balance : undefined;
+        const lowBalance = typeof remainingBalance === 'number' && rateNum > 0
+            ? remainingBalance <= rateNum * 2
+            : undefined;
         return {
             chat_session_id: session.chat_session_id,
             status: session.status,
             billing_status: session.billing_status,
-            rate_per_minute: Number(session.rate_per_minute),
+            is_paused: isPaused,
+            paused_at: pausedAtStr,
+            pause_reason: pauseReason,
+            rate_per_minute: rateNum,
             billable_minutes: session.billable_minutes,
             elapsed_seconds: elapsedSeconds,
             remaining_seconds: remainingSeconds,
+            remaining_balance: remainingBalance,
+            low_balance: lowBalance,
             server_time: now.toISOString(),
             gross_amount: Number(session.gross_amount),
             astrologer_earning: isAstrologer ? Number(session.astrologer_earning) : undefined,
@@ -1400,6 +1635,9 @@ class ChatService {
         }
         if (session.status !== 'ACTIVE' || session.billing_status === 'NOT_STARTED') {
             throw new app_error_1.BadRequestError(`Cannot send message to chat in ${session.status} state`, 'CHAT_NOT_ACTIVE');
+        }
+        if (session.billing_status === 'PAUSED') {
+            throw new app_error_1.BadRequestError('Chat is currently paused while customer recharges wallet.', 'CHAT_PAUSED');
         }
         const isCustomer = session.customer_user_id === senderUserId;
         const isAstrologer = session.astrologers.user_id === senderUserId;

@@ -143,6 +143,31 @@ export class ChatController {
     }
   }
 
+  async pauseSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const reason = req.body?.reason || 'WALLET_RECHARGE';
+      const result = await chatService.pauseSession(req.user!.userId, sessionId, reason);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat session paused for wallet recharge', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async resumeSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const result = await chatService.resumeSession(req.user!.userId, sessionId);
+      res.status(200).json(
+        createSuccessResponse(result, 'Chat session resumed successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async createAttachmentUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const sessionId = req.params.sessionId as string;

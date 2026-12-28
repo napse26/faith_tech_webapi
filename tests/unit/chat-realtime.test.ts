@@ -39,6 +39,9 @@ jest.mock('../../src/config/database', () => {
     kundli_profiles: {
       findFirst: jest.fn(),
     },
+    platform_settings: {
+      findUnique: jest.fn(async () => null),
+    },
     $transaction: jest.fn(),
   };
   mockPrisma.$transaction.mockImplementation(async (fn: any) => fn(mockPrisma));
