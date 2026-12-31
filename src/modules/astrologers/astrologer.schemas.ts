@@ -117,7 +117,7 @@ export const adminRequestChangesSchema = z.object({
 export const adminShortlistApplicationSchema = z.object({
   notes: z.string().max(1000).optional(),
   scheduledAt: z.string().datetime().optional(),
-  meetingUrl: z.string().url().max(500).optional(),
+  meetingUrl: z.string().trim().min(3, 'Meeting ID or URL is required').max(500),
   officialCallerNumbers: z.array(z.string().min(5).max(30)).max(5).optional()
 });
 

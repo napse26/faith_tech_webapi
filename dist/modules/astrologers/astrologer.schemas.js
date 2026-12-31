@@ -104,7 +104,7 @@ exports.adminRequestChangesSchema = zod_1.z.object({
 exports.adminShortlistApplicationSchema = zod_1.z.object({
     notes: zod_1.z.string().max(1000).optional(),
     scheduledAt: zod_1.z.string().datetime().optional(),
-    meetingUrl: zod_1.z.string().url().max(500).optional(),
+    meetingUrl: zod_1.z.string().trim().min(3, 'Meeting ID or URL is required').max(500),
     officialCallerNumbers: zod_1.z.array(zod_1.z.string().min(5).max(30)).max(5).optional()
 });
 exports.adminEvaluateApplicationSchema = zod_1.z.object({

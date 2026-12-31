@@ -21,6 +21,8 @@ router.get('/transactions', (0, validate_1.validate)({ query: wallet_schemas_1.w
 router.get('/transactions/:id', wallet_controller_1.walletController.getTransactionDetails);
 router.get('/statement', (0, validate_1.validate)({ query: wallet_schemas_1.walletStatementQuerySchema }), wallet_controller_1.walletController.getStatement);
 router.get('/chat-transactions', wallet_controller_1.walletController.getChatTransactions);
+router.get('/receipts', wallet_controller_1.walletController.getReceipts);
+router.get('/receipts/:orderId', wallet_controller_1.walletController.getReceiptByOrderId);
 // 3. Holds Management (Reserve / Capture / Release)
 router.get('/holds', wallet_controller_1.walletController.getHolds);
 router.post('/holds', (0, validate_1.validate)({ body: wallet_schemas_1.createHoldSchema }), wallet_controller_1.walletController.createHold);

@@ -30,6 +30,8 @@ router.get('/transactions', validate({ query: walletTransactionQuerySchema }), w
 router.get('/transactions/:id', walletController.getTransactionDetails);
 router.get('/statement', validate({ query: walletStatementQuerySchema }), walletController.getStatement);
 router.get('/chat-transactions', walletController.getChatTransactions);
+router.get('/receipts', walletController.getReceipts);
+router.get('/receipts/:orderId', walletController.getReceiptByOrderId);
 
 // 3. Holds Management (Reserve / Capture / Release)
 router.get('/holds', walletController.getHolds);

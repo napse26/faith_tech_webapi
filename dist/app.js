@@ -31,6 +31,7 @@ const customer_routes_1 = require("./modules/customer/customer.routes");
 const customer_feature_routes_1 = require("./modules/customer/customer-feature.routes");
 const admin_customers_routes_1 = require("./modules/admin-customers/admin-customers.routes");
 const admin_dashboard_routes_1 = require("./modules/admin-dashboard/admin-dashboard.routes");
+const policies_routes_1 = require("./modules/policies/policies.routes");
 const admin_notifications_routes_1 = require("./modules/notifications/admin-notifications.routes");
 const astrologer_routes_1 = require("./modules/astrologers/astrologer.routes");
 const admin_astrologer_routes_1 = require("./modules/astrologers/admin-astrologer.routes");
@@ -191,6 +192,8 @@ function createApp() {
     app.use('/api/v1/admin/astrologers', admin_astrologer_routes_1.adminAstrologerRoutes);
     app.use('/api/v1/admin/customers', admin_customers_routes_1.adminCustomersRoutes);
     app.use('/api/v1/admin/dashboard', admin_dashboard_routes_1.adminDashboardRoutes);
+    app.use('/api/v1/admin/policies', policies_routes_1.adminPoliciesRoutes);
+    app.use('/api/v1/policies', policies_routes_1.publicPoliciesRoutes);
     app.use('/api/v1/admin/notifications', admin_notifications_routes_1.adminNotificationsRoutes);
     app.use('/api/v1/poojas', pooja_routes_1.poojaRoutes);
     app.use('/api/v1/pooja-bookings', pooja_booking_routes_1.poojaBookingRoutes);

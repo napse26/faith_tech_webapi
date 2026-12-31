@@ -165,6 +165,64 @@ router.get(
 );
 
 /**
+ * GET /api/v1/admin/payments/orders/:orderId/receipt
+ * Admin tax receipt / billing breakdown for any customer wallet recharge order.
+ */
+router.get(
+  '/payments/orders/:orderId/receipt',
+  requirePermission('wallets.read'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orderId = String(req.params.orderId);
+      const order = await prisma.payment_orders.findUnique({
+        where: { order_id: orderId },
+        include: {
+          users: { select: { user_id: true, full_name: true, mobile_no: true, email: true } },
+        },
+      });
+      if (!order) {
+        res.status(404).json({ success: false, message: 'Payment receipt not found' });
+        return;
+      }
+
+      const basePaise = toPaise(order.base_amount ?? order.amount);
+      const gstPaise = toPaise(order.gst_amount);
+      const bonusPaise = toPaise(order.bonus_amount ?? 0);
+      const totalPaise = toPaise(order.total_payable ?? order.amount);
+
+      res.status(200).json(
+        createSuccessResponse(
+          {
+            receiptNumber: `RCP-${order.order_id}`,
+            orderId: order.order_id,
+            gatewayOrderId: order.gateway_order_id ?? null,
+            customer: {
+              userId: String(order.user_id),
+              fullName: order.users?.full_name ?? null,
+              mobileNo: order.users?.mobile_no ?? '',
+              email: order.users?.email ?? null,
+            },
+            baseAmountInr: paiseToInr(basePaise),
+            gstPercentage: Number(order.gst_percentage ?? 18),
+            gstAmountInr: paiseToInr(gstPaise),
+            bonusAmountInr: paiseToInr(bonusPaise),
+            totalPaidInr: paiseToInr(totalPaise),
+            currency: order.currency ?? 'INR',
+            paymentGateway: order.payment_gateway ?? 'RAZORPAY',
+            status: order.status ?? 'CREATED',
+            createdAt: order.created_at ? order.created_at.toISOString() : null,
+          },
+          'Payment receipt retrieved successfully',
+          req.traceId
+        )
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
  * GET /api/v1/admin/finance/gst-revenue-report
  * Locked Finance Logic (FINANCE_FORMULAS.md): integer-paise separation of GST Liability vs Platform Revenue vs Astrologer Payable vs TDS Withheld.
  */

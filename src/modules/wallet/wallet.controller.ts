@@ -1,4 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
+import { prisma } from '../../config/database';
+import { NotFoundError } from '../../common/errors/app-error';
 import { walletService } from './wallet.service';
 import { createSuccessResponse } from '../../common/types/api-response';
 
@@ -256,6 +258,109 @@ export class WalletController {
       const result = await walletService.getChatTransactions(req.user!.userId, { page, limit });
       res.status(200).json(
         createSuccessResponse(result, 'User chat transaction history retrieved successfully', req.traceId)
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * 19. GET /api/v1/wallet/receipts: Customer's payment receipts
+   */
+  async getReceipts(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = BigInt(req.user!.userId);
+      const page = Math.max(1, parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit ?? '20'), 10) || 20));
+      const [total, orders] = await Promise.all([
+        prisma.payment_orders.count({ where: { user_id: userId } }),
+        prisma.payment_orders.findMany({
+          where: { user_id: userId },
+          skip: (page - 1) * limit,
+          take: limit,
+          orderBy: { created_at: 'desc' },
+        }),
+      ]);
+
+      const toInr = (v: unknown) => {
+        const p = Math.round((Number(v ?? 0) || 0) * 100);
+        return (p / 100).toFixed(2);
+      };
+
+      const items = orders.map((o) => ({
+        receiptNumber: `RCP-${o.order_id}`,
+        orderId: o.order_id,
+        gatewayOrderId: o.gateway_order_id ?? null,
+        baseAmountInr: toInr(o.base_amount ?? o.amount),
+        gstPercentage: Number(o.gst_percentage ?? 18),
+        gstAmountInr: toInr(o.gst_amount),
+        bonusAmountInr: toInr(o.bonus_amount ?? 0),
+        totalPaidInr: toInr(o.total_payable ?? o.amount),
+        currency: o.currency ?? 'INR',
+        paymentGateway: o.payment_gateway ?? 'RAZORPAY',
+        status: o.status ?? 'CREATED',
+        createdAt: o.created_at ? o.created_at.toISOString() : null,
+      }));
+
+      res.status(200).json(
+        createSuccessResponse(
+          { items, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) },
+          'Payment receipts retrieved successfully',
+          req.traceId
+        )
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * 20. GET /api/v1/wallet/receipts/:orderId: Single customer payment receipt
+   */
+  async getReceiptByOrderId(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = BigInt(req.user!.userId);
+      const orderId = String(req.params.orderId);
+      const order = await prisma.payment_orders.findFirst({
+        where: { order_id: orderId, user_id: userId },
+        include: {
+          users: { select: { user_id: true, full_name: true, mobile_no: true, email: true } },
+        },
+      });
+      if (!order) {
+        throw new NotFoundError('Payment receipt not found', 'RECEIPT_NOT_FOUND');
+      }
+
+      const toInr = (v: unknown) => {
+        const p = Math.round((Number(v ?? 0) || 0) * 100);
+        return (p / 100).toFixed(2);
+      };
+
+      res.status(200).json(
+        createSuccessResponse(
+          {
+            receiptNumber: `RCP-${order.order_id}`,
+            orderId: order.order_id,
+            gatewayOrderId: order.gateway_order_id ?? null,
+            customer: {
+              userId: String(order.user_id),
+              fullName: order.users?.full_name ?? null,
+              mobileNo: order.users?.mobile_no ?? '',
+              email: order.users?.email ?? null,
+            },
+            baseAmountInr: toInr(order.base_amount ?? order.amount),
+            gstPercentage: Number(order.gst_percentage ?? 18),
+            gstAmountInr: toInr(order.gst_amount),
+            bonusAmountInr: toInr(order.bonus_amount ?? 0),
+            totalPaidInr: toInr(order.total_payable ?? order.amount),
+            currency: order.currency ?? 'INR',
+            paymentGateway: order.payment_gateway ?? 'RAZORPAY',
+            status: order.status ?? 'CREATED',
+            createdAt: order.created_at ? order.created_at.toISOString() : null,
+          },
+          'Payment receipt retrieved successfully',
+          req.traceId
+        )
       );
     } catch (error) {
       next(error);

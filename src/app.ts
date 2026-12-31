@@ -25,6 +25,7 @@ import { customerRoutes } from './modules/customer/customer.routes';
 import { customerV1Router } from './modules/customer/customer-feature.routes';
 import { adminCustomersRoutes } from './modules/admin-customers/admin-customers.routes';
 import { adminDashboardRoutes } from './modules/admin-dashboard/admin-dashboard.routes';
+import { adminPoliciesRoutes, publicPoliciesRoutes } from './modules/policies/policies.routes';
 import { adminNotificationsRoutes } from './modules/notifications/admin-notifications.routes';
 import { astrologerRoutes } from './modules/astrologers/astrologer.routes';
 import { adminAstrologerRoutes } from './modules/astrologers/admin-astrologer.routes';
@@ -231,6 +232,8 @@ export function createApp(): Express {
   app.use('/api/v1/admin/astrologers', adminAstrologerRoutes);
   app.use('/api/v1/admin/customers', adminCustomersRoutes);
   app.use('/api/v1/admin/dashboard', adminDashboardRoutes);
+  app.use('/api/v1/admin/policies', adminPoliciesRoutes);
+  app.use('/api/v1/policies', publicPoliciesRoutes);
   app.use('/api/v1/admin/notifications', adminNotificationsRoutes);
   app.use('/api/v1/poojas', poojaRoutes);
   app.use('/api/v1/pooja-bookings', poojaBookingRoutes);
