@@ -5,7 +5,7 @@ exports.computeKycSla = computeKycSla;
 exports.getMissingMandatoryDocTypes = getMissingMandatoryDocTypes;
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
-const supabase_storage_service_1 = require("../../common/storage/supabase-storage.service");
+const attachment_storage_service_1 = require("../../common/storage/attachment-storage.service");
 const admin_audit_service_1 = require("../audit/admin-audit.service");
 const push_notification_service_1 = require("../notifications/push-notification.service");
 const kyc_masking_util_1 = require("./kyc-masking.util");
@@ -217,24 +217,10 @@ class AdminKycService {
         if (!doc) {
             throw new app_error_1.NotFoundError('Astrologer document not found.', 'DOCUMENT_NOT_FOUND');
         }
-        const parsed = (0, supabase_storage_service_1.parseSupabaseStorageUri)(doc.file_url);
-        let signedUrl = doc.file_url;
-        let expiresInSeconds = 120;
-        let storageProvider = 'EXTERNAL';
-        if (parsed) {
-            const signed = await supabase_storage_service_1.supabaseStorageService.createSignedUrl({
-                bucket: parsed.bucket,
-                objectKey: parsed.objectKey,
-                expiresInSeconds: 120,
-            });
-            signedUrl = signed.signedUrl;
-            expiresInSeconds = signed.expiresInSeconds;
-            storageProvider = 'SUPABASE_PRIVATE';
-        }
-        else if (doc.file_url.startsWith('/uploads/')) {
-            storageProvider = 'LEGACY_LOCAL';
-            expiresInSeconds = 0;
-        }
+        const resolved = await attachment_storage_service_1.attachmentStorageService.resolveSignedUrl(doc.file_url, 120);
+        const signedUrl = resolved.signedUrl;
+        const expiresInSeconds = resolved.expiresInSeconds;
+        const storageProvider = resolved.storageProvider;
         await admin_audit_service_1.adminAuditService.record(req, {
             module: 'kyc',
             action: 'kyc.document_viewed',
@@ -268,15 +254,8 @@ class AdminKycService {
         }
         let cancelledChequeSignedUrl = kyc.cancelled_cheque_url;
         if (kyc.cancelled_cheque_url) {
-            const parsed = (0, supabase_storage_service_1.parseSupabaseStorageUri)(kyc.cancelled_cheque_url);
-            if (parsed) {
-                const signed = await supabase_storage_service_1.supabaseStorageService.createSignedUrl({
-                    bucket: parsed.bucket,
-                    objectKey: parsed.objectKey,
-                    expiresInSeconds: 120,
-                });
-                cancelledChequeSignedUrl = signed.signedUrl;
-            }
+            const resolved = await attachment_storage_service_1.attachmentStorageService.resolveSignedUrl(kyc.cancelled_cheque_url, 120);
+            cancelledChequeSignedUrl = resolved.signedUrl;
         }
         // Never expose raw Aadhaar (B-0007): always return masked-only format
         const aadhaarMasked = (0, kyc_masking_util_1.maskAadhaar)(kyc.aadhaar_masked || kyc.aadhaar_number);

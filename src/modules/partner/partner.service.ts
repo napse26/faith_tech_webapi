@@ -4,10 +4,7 @@ import path from 'path';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { AppError, BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
-import {
-  DEFAULT_KYC_BUCKET,
-  supabaseStorageService,
-} from '../../common/storage/supabase-storage.service';
+import { attachmentStorageService } from '../../common/storage/attachment-storage.service';
 import { maskAadhaar } from '../astrologers/kyc-masking.util';
 import { generateAgoraRtcToken } from './agora-token.util';
 import { activeCalls, authorizeRtcChannelParticipant } from '../calls/calls.routes';
@@ -1361,30 +1358,19 @@ export class PartnerService {
     };
     const ext = extMap[input.mimeType] || 'jpg';
     const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150);
-    const storedFileName = `cheque-${astrologer.astrologer_id.toString()}-${Date.now()}.${ext}`;
-    const objectKey = `astrologers/${astrologer.astrologer_id.toString()}/${storedFileName}`;
+    const storedFileName = `cheque-${astrologer.astrologer_id.toString()}.${ext}`;
 
-    let fileUrl: string;
-    if (supabaseStorageService.isConfigured()) {
-      const uploaded = await supabaseStorageService.uploadPrivateObject({
-        bucket: DEFAULT_KYC_BUCKET,
-        objectKey,
-        buffer,
-        contentType: input.mimeType,
-      });
-      fileUrl = uploaded.storageUri;
-    } else if (process.env.NODE_ENV === 'production') {
-      throw new AppError(
-        'Private Supabase Storage is required for KYC uploads in production.',
-        503,
-        'STORAGE_NOT_CONFIGURED'
-      );
-    } else {
-      const uploadsDir = path.resolve(process.cwd(), 'uploads', 'kyc');
-      fs.mkdirSync(uploadsDir, { recursive: true });
-      fs.writeFileSync(path.join(uploadsDir, storedFileName), buffer);
-      fileUrl = `/uploads/kyc/${storedFileName}`;
-    }
+    const uploaded = await attachmentStorageService.uploadAttachment({
+      category: 'kyc',
+      subCategory: 'cancelled-cheque',
+      entityType: 'astrologer',
+      entityId: astrologer.astrologer_id,
+      fileName: storedFileName,
+      mimeType: input.mimeType,
+      buffer,
+      metadata: { originalName: safeName },
+    });
+    const fileUrl = uploaded.storageUri;
     const existingKyc = astrologer.astrologer_kyc[0];
 
     const kyc = existingKyc

@@ -2087,3 +2087,31 @@ model platform_settings {
   updated_at  DateTime @default(now()) @db.Timestamptz(6)
   users       users?   @relation(fields: [updated_by], references: [user_id], onDelete: SetNull, onUpdate: NoAction)
 }
+
+model file_attachments {
+  attachment_id     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storage_provider  String    @default("S3") @db.VarChar(30)
+  bucket            String    @db.VarChar(150)
+  object_key        String    @db.VarChar(500)
+  storage_uri       String    @db.VarChar(600)
+  category          String    @db.VarChar(60)
+  sub_category      String?   @db.VarChar(80)
+  folder_year       String    @db.VarChar(4)
+  folder_month      String    @db.VarChar(2)
+  entity_type       String?   @db.VarChar(60)
+  entity_id         String?   @db.VarChar(120)
+  original_filename String    @db.VarChar(255)
+  mime_type         String    @db.VarChar(120)
+  size_bytes        Int?
+  uploaded_by       BigInt?
+  metadata_json     Json?
+  is_deleted        Boolean   @default(false)
+  deleted_at        DateTime? @db.Timestamptz(6)
+  created_at        DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([bucket, object_key], map: "uq_file_attachments_bucket_key")
+  @@index([folder_year, folder_month, category], map: "idx_file_attachments_year_month_category")
+  @@index([entity_type, entity_id], map: "idx_file_attachments_entity")
+  @@index([category, created_at(sort: Desc)], map: "idx_file_attachments_category_created")
+}

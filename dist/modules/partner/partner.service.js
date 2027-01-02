@@ -1,16 +1,11 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.partnerService = exports.PartnerService = void 0;
 const crypto_1 = require("crypto");
-const fs_1 = __importDefault(require("fs"));
-const path_1 = __importDefault(require("path"));
 const client_1 = require("@prisma/client");
 const database_1 = require("../../config/database");
 const app_error_1 = require("../../common/errors/app-error");
-const supabase_storage_service_1 = require("../../common/storage/supabase-storage.service");
+const attachment_storage_service_1 = require("../../common/storage/attachment-storage.service");
 const kyc_masking_util_1 = require("../astrologers/kyc-masking.util");
 const agora_token_util_1 = require("./agora-token.util");
 const calls_routes_1 = require("../calls/calls.routes");
@@ -1161,27 +1156,18 @@ class PartnerService {
         };
         const ext = extMap[input.mimeType] || 'jpg';
         const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 150);
-        const storedFileName = `cheque-${astrologer.astrologer_id.toString()}-${Date.now()}.${ext}`;
-        const objectKey = `astrologers/${astrologer.astrologer_id.toString()}/${storedFileName}`;
-        let fileUrl;
-        if (supabase_storage_service_1.supabaseStorageService.isConfigured()) {
-            const uploaded = await supabase_storage_service_1.supabaseStorageService.uploadPrivateObject({
-                bucket: supabase_storage_service_1.DEFAULT_KYC_BUCKET,
-                objectKey,
-                buffer,
-                contentType: input.mimeType,
-            });
-            fileUrl = uploaded.storageUri;
-        }
-        else if (process.env.NODE_ENV === 'production') {
-            throw new app_error_1.AppError('Private Supabase Storage is required for KYC uploads in production.', 503, 'STORAGE_NOT_CONFIGURED');
-        }
-        else {
-            const uploadsDir = path_1.default.resolve(process.cwd(), 'uploads', 'kyc');
-            fs_1.default.mkdirSync(uploadsDir, { recursive: true });
-            fs_1.default.writeFileSync(path_1.default.join(uploadsDir, storedFileName), buffer);
-            fileUrl = `/uploads/kyc/${storedFileName}`;
-        }
+        const storedFileName = `cheque-${astrologer.astrologer_id.toString()}.${ext}`;
+        const uploaded = await attachment_storage_service_1.attachmentStorageService.uploadAttachment({
+            category: 'kyc',
+            subCategory: 'cancelled-cheque',
+            entityType: 'astrologer',
+            entityId: astrologer.astrologer_id,
+            fileName: storedFileName,
+            mimeType: input.mimeType,
+            buffer,
+            metadata: { originalName: safeName },
+        });
+        const fileUrl = uploaded.storageUri;
         const existingKyc = astrologer.astrologer_kyc[0];
         const kyc = existingKyc
             ? await database_1.prisma.astrologer_kyc.update({

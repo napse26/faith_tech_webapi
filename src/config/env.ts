@@ -9,6 +9,12 @@ const envSchema = z.object({
   API_BASE_URL: z.string().url().default('http://localhost:3000'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().optional().default(''),
+  DB_ENV: z.enum(['supabase', 'aws', 'local']).optional().default('supabase'),
+  STORAGE_PROVIDER: z.enum(['s3', 'supabase', 'local']).optional().default('s3'),
+  AWS_REGION: z.string().optional().default('ap-south-1'),
+  AWS_S3_BUCKET: z.string().optional().default(''),
+  AWS_ACCESS_KEY_ID: z.string().optional().default(''),
+  AWS_SECRET_ACCESS_KEY: z.string().optional().default(''),
   REDIS_URL: z.string().optional().default(''),
   REDIS_PASSWORD: z.string().optional().default(''),
   HEARTBEAT_INTERVAL: z

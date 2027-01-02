@@ -2,9 +2,9 @@ import { Request } from 'express';
 import { prisma } from '../../config/database';
 import { ConflictError, NotFoundError } from '../../common/errors/app-error';
 import {
-  parseSupabaseStorageUri,
-  supabaseStorageService,
-} from '../../common/storage/supabase-storage.service';
+  attachmentStorageService,
+  ResolvedStorageProvider,
+} from '../../common/storage/attachment-storage.service';
 import { adminAuditService } from '../audit/admin-audit.service';
 import { pushNotificationService } from '../notifications/push-notification.service';
 import {
@@ -263,7 +263,7 @@ export class AdminKycService {
     documentType: string;
     documentName: string;
     mimeType: string | null;
-    storageProvider: 'SUPABASE_PRIVATE' | 'LEGACY_LOCAL' | 'EXTERNAL';
+    storageProvider: ResolvedStorageProvider;
     signedUrl: string;
     expiresInSeconds: number;
   }> {
@@ -278,24 +278,10 @@ export class AdminKycService {
       throw new NotFoundError('Astrologer document not found.', 'DOCUMENT_NOT_FOUND');
     }
 
-    const parsed = parseSupabaseStorageUri(doc.file_url);
-    let signedUrl = doc.file_url;
-    let expiresInSeconds = 120;
-    let storageProvider: 'SUPABASE_PRIVATE' | 'LEGACY_LOCAL' | 'EXTERNAL' = 'EXTERNAL';
-
-    if (parsed) {
-      const signed = await supabaseStorageService.createSignedUrl({
-        bucket: parsed.bucket,
-        objectKey: parsed.objectKey,
-        expiresInSeconds: 120,
-      });
-      signedUrl = signed.signedUrl;
-      expiresInSeconds = signed.expiresInSeconds;
-      storageProvider = 'SUPABASE_PRIVATE';
-    } else if (doc.file_url.startsWith('/uploads/')) {
-      storageProvider = 'LEGACY_LOCAL';
-      expiresInSeconds = 0;
-    }
+    const resolved = await attachmentStorageService.resolveSignedUrl(doc.file_url, 120);
+    const signedUrl = resolved.signedUrl;
+    const expiresInSeconds = resolved.expiresInSeconds;
+    const storageProvider = resolved.storageProvider;
 
     await adminAuditService.record(req, {
       module: 'kyc',
@@ -334,15 +320,11 @@ export class AdminKycService {
 
     let cancelledChequeSignedUrl: string | null = kyc.cancelled_cheque_url;
     if (kyc.cancelled_cheque_url) {
-      const parsed = parseSupabaseStorageUri(kyc.cancelled_cheque_url);
-      if (parsed) {
-        const signed = await supabaseStorageService.createSignedUrl({
-          bucket: parsed.bucket,
-          objectKey: parsed.objectKey,
-          expiresInSeconds: 120,
-        });
-        cancelledChequeSignedUrl = signed.signedUrl;
-      }
+      const resolved = await attachmentStorageService.resolveSignedUrl(
+        kyc.cancelled_cheque_url,
+        120
+      );
+      cancelledChequeSignedUrl = resolved.signedUrl;
     }
 
     // Never expose raw Aadhaar (B-0007): always return masked-only format
